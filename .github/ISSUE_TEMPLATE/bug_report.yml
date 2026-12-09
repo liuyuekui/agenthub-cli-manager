@@ -1,0 +1,46 @@
+name: 问题反馈
+description: 报告一个 AgentHub 的 bug
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: 发生了什么
+      description: 描述现象，最好附上复现步骤
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: 复现步骤
+      placeholder: |
+        1. 打开某个会话
+        2. 在终端里粘贴一段文字
+        3. 出现「粘贴没反应」
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: AgentHub 版本
+      placeholder: "0.1.0"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: 系统
+      options: [Windows 11, Windows 10, macOS, Linux]
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志
+      description: 复现时 `%APPDATA%\AgentHub\agenthub.log` 或 `subproject/electron_app/output/electron.log` 的相关内容
+      render: shell

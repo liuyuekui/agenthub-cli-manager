@@ -1,0 +1,9 @@
+node_modules/
+*.log
+
+# 打包产物
+output/dist/
+
+# 临时截图（正式截图在 output/screenshots/，是要进仓库的）
+output/_test_*.png
+output/shot-*.png

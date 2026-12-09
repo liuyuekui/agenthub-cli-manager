@@ -1,0 +1,27 @@
+name: 功能建议
+description: 给 AgentHub 提一个新功能
+title: "[Feature] "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 想解决什么问题
+      description: 描述现在的痛点，比直接写功能更容易达成共识
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 期望的做法
+      description: 大致的交互 / 界面草图都可以
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: 考虑过的其他方案
+    validations:
+      required: false

@@ -1,0 +1,46 @@
+# ---- 依赖 ----
+node_modules/
+npm-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# ---- 构建产物 ----
+subproject/electron_app/output/dist/
+*.exe
+*.msi
+*.blockmap
+*.dmg
+*.zip
+*.7z
+
+# ---- 运行时产物 ----
+*.log
+subproject/electron_app/output/electron.log
+subproject/electron_app/output/_test_*.png
+
+# ---- 本机私有配置（绝不入库）----
+.env
+.env.*
+agenthub.json
+settings.local.json
+*.local.json
+config.local.yaml
+
+# ---- 工作区自动生成的目录索引页 ----
+# 由 root_project/gen_index.py 生成，属于本地工作区浏览器的东西，不进 GitHub
+**/index.html
+# 例外：应用真正的入口页要保留
+!subproject/electron_app/renderer/index.html
+
+# ---- 编辑器 / 系统 ----
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ---- 临时文件 ----
+tmp/
+*.tmp
+*.bak

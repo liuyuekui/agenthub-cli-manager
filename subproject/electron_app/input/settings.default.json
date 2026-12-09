@@ -1,0 +1,16 @@
+{
+  "_说明": "设置项默认值。应用启动时读取，用户改过的值保存在 %APPDATA%\\agenthub\\agenthub.json",
+
+  "tool": "claude",
+  "model": "",
+  "effort": "high",
+  "skipPermissions": true,
+
+  "provider": {
+    "_说明": "自定义 Claude Code 供应商，留空则用官方端点。会注入 ANTHROPIC_BASE_URL / ANTHROPIC_AUTH_TOKEN / ANTHROPIC_MODEL 等环境变量",
+    "baseUrl": "",
+    "token": "",
+    "model": "",
+    "contextLimit": ""
+  }
+}

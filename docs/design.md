@@ -1,0 +1,480 @@
+# AgentHub · 设计说明
+
+> 参考对象：桌面上的 `cmd manager`（Rust + egui 写的多会话 CLI 管理器）与 Antigravity（Electron/VS Code 系的 IDE 外壳）。
+> 目标：把 cmd manager 缺的**界面质感**和**中文输入法**补上，同时不丢掉它的核心能力。
+
+---
+
+## 1. 为什么重写而不是改 cmd manager
+
+cmd manager 的源码在作者（lvjinya2026）机器上，本机只有编译好的 `CMD.exe` / `cmd_manager.dll`，改不动。
+不过诊断它的输入法问题时拿到了一条很有价值的结论：
+
+| 现象 | 根因 |
+|---|---|
+| 输入框不显示拼音 | winit 在 Windows 上默认 `ime_allowed = false`，窗口不挂 IMM32 上下文，`WM_IME_COMPOSITION` 永远送不到上层 |
+| 退格删掉已提交的汉字 | 组字期间退格被当成普通按键处理 |
+
+**所以新架构从一开始就把输入法设计对了**：
+终端用 **xterm.js**（浏览器 DOM 渲染），它内部有 CompositionHelper —— 组字串就地渲染在终端里，
+提交时才把成品文字交给 `onData`。这是浏览器原生能力，不需要碰任何 Win32 IME API，也就不会重蹈覆辙。
+
+状态栏还实时显示「输入法组字中 / 输入法就绪」，一眼能看出输入法状态。
+
+---
+
+## 2. 技术选型
+
+| 层 | 选择 | 理由 |
+|---|---|---|
+| 外壳 | Electron 45 | 和 Antigravity 同源，界面表现力强；跨平台 |
+| 终端 | xterm.js 5.5 + node-pty 1.1（ConPTY） | VS Code 同款终端渲染；node-pty 用 NAPI 预编译二进制，Electron 里免重编译 |
+| 前端 | 原生 ES Module + 手写 CSS | 不需要构建链，`npm start` 直接跑；改一行刷新就见效 |
+| 持久化 | 用户数据目录下的 `agenthub.json` | 设置 / 备注 / 常用目录 |
+
+### 2.1 npm 全局 CLI 的启动坑
+
+`claude`、`codex` 在 Windows 上是 **npm 垫片**：
+
+```
+C:\Users\<user>\AppData\Roaming\npm\claude        ← 无扩展名的 shell 脚本，Windows 跑不了
+C:\Users\<user>\AppData\Roaming\npm\claude.cmd    ← 真正能跑的
+```
+
+`CreateProcess` 不能直接执行 `.cmd`（error 2），无扩展名那个又是非法 PE（error 193）。
+解决办法（`src/commands.js`）：
+
+1. `where <bin>` 拿到全部候选，**只挑 `.exe/.com/.cmd/.bat`**；
+2. 如果落在 `.cmd` 垫片上，就借道 `cmd.exe /d /c "<垫片路径> <参数>"`；
+   node-pty 在 Windows 上支持直接传**整行命令行**（`spawn(file, cmdlineString)`），
+   这样绕开了 cmd 那套「引号计数」的恶心解析规则。
+
+---
+
+## 3. 界面结构
+
+```
+┌───────────────────────────────────────────────────────────────┐
+│ ◈ AgentHub   多会话 AI CLI 管理器      [＋新建会话][目录][⚙]  │ 40px 自绘标题栏
+├────┬──────────────┬──────────────────────────────────────────┤
+│ ▤  │ 会话         │  Desktop  C:\Users\...\Desktop   ●运行中  │
+│ ▣  │  ▸ 目录分组  │  [独立窗口][打开目录][结束][⋯]            │
+│ ◷  │  ▸ 会话卡片  ├──────────────────────────────────────────┤
+│    │              │  终端 │ 概览 │ 对话 │ 备注                │
+│ ⓘ  │              │  ┌────────────────────────────────────┐  │
+│    │              │  │  xterm.js 终端（内嵌 ConPTY）       │  │
+├────┴──────────────┴──────────────────────────────────────────┤
+│ ● 1 运行 / 1 个会话   claude  ·  C:\...   输入法就绪   10:58  │ 26px 状态栏
+└───────────────────────────────────────────────────────────────┘
+```
+
+* **活动栏**（左）：会话 / 工程目录 / 时间线 / 关于，图标是内联 SVG（不是 unicode 字形，渲染稳定）。
+* **侧边栏**：会话按工作目录分组，工程目录按最近使用排序。
+* **主区**：终端 / 概览 / 对话 / 备注 四个页签。
+* **状态栏**：运行数、工具与模型、当前目录、输入法状态、时钟。
+
+配色走 VS Code / Antigravity 那一套：低饱和三层底色 + 单一强调蓝 + 1px 细边框 + 6~12px 圆角。
+
+---
+
+## 4. 从 cmd manager 迁移数据
+
+原版 cmd manager 的配置在桌面上的 `cmd\` 目录里，AgentHub 提供一键导入
+（设置 →「从 cmd manager 导入…」）。导入逻辑在 `src/migrate.js`。
+
+| cmd manager 的文件 | 里面有什么 | 导入到 AgentHub 的哪里 |
+|---|---|---|
+| `llm_supplier.xlsx` · `模型供应商` | 名称 / 控制台 / token / 是否启用 / 充值 / 到账 / 评分 / 备注 + 两个多值列（模型公司配置、模型配置） | **供应商（多家 API）** |
+| `llm_supplier.xlsx` · `智能体参数` | 每个 CLI 的启动命令与思考深度选项 | 记录（agents） |
+| `llm_supplier.xlsx` · `定时脚本` | 脚本路径 + cron | 记录（schedules，暂未执行） |
+| `lrjey_data/cmd_manager.json` | 常用目录、终端字号、快捷键 | 工程目录列表、终端字号 |
+| `lrjey_data/cmd_manager_current.json` | 每个会话的目录 / 工具 / 模型 / effort / provider 环境变量 | **会话模板** |
+| `lrjey_data/cmd_manager_llm/window_N.json` | 每个窗口用的模型配置 | 供应商（合并进 xlsx 里同 token 的那家） |
+| `session_setting.toml` | 会话备注（按 Claude 会话 ID 存） | 按工作目录存的备注 |
+| `lrjey_data/cmd_manager/prompt_history.csv` | 历史提问 | 统计条数（187 条），留作参考 |
+
+### 4.1 供应商数据模型
+
+```js
+{
+  id: 'minimax',            // 内部 id（可含中文）
+  codexId: 'minimax',       // ASCII 短标识，注入 codex 的 model_provider 用
+  name: 'minimax',
+  console: 'https://platform.minimaxi.com/console/plan',
+  token: 'sk-…',
+  enabled: true,
+  score: 2, note: '充值太多，性能差，模型不更新！',
+  models: [{ name: 'MiniMax-M3.1-Flash', enabled: true, topup: 0.1, credit: 1, color: '#ec7c79' }],
+  companyConfigs: [
+    { tool: 'claude-code', baseUrl: 'https://api.minimaxi.com/anthropic', model: '', args: '--effort max' },
+    { tool: 'codex',       baseUrl: 'https://api.minimax.cn/v1',        model: '', args: '-c model_reasoning_effort="high"' },
+  ],
+}
+```
+
+同一个 token 出现多条时自动合并（`store.dedupeSuppliers`），模型颜色以非空为准。
+
+### 4.2 会话内切换模型
+
+| 情况 | 做法 | 原因 |
+|---|---|---|
+| 同一供应商换模型 | 往 pty 写 `/model <名>` | 不打断当前对话，CLI 自己换 |
+| 换供应商 | 原地重启 pty，带 `--resume <会话ID>` | 环境变量在进程启动时固定，改不了；重启后续上对话 |
+
+每次切换记一条 `modelSwitchLog = { from, model, at, restarted, resumed }`，甘特图按这个分段着色。
+
+**怎么保证「继承之前的会话」**：Claude 会话启动时会生成一个 UUID 并用
+`--session-id <uuid>` 固定下来（`cliSessionId`）。换供应商重启时改用
+`--resume <同一个 uuid>`，所以上下文不丢。之前的实现要等 CLI 回写 ID，
+在还没写盘时就重启会接不回对话。
+
+**没有上文时不能 `--resume`**：Claude Code 遇到空会话会直接报
+`No conversation found with session ID: <uuid>`（终端一片红字，CLI 退出）。
+所以重启前先用 `history.hasConversation(cliSessionId, cwd)` 查一下 transcript
+（`~/.claude/projects/**/*.jsonl` 里有没有 user/assistant 正文）：
+
+| 有没有上文 | 怎么重启 |
+|---|---|
+| 有 | `--resume <同一个 uuid>` → 上下文接着走 |
+| 没有 | 不带 `--resume`，仍然用 `--session-id <同一个 uuid>` 从零开始 → 不报错，还是同一个会话文件 |
+
+同供应商换模型走 `/model <名>`，与有没有上文无关，不会报错。
+界面上会提示：「这个会话还没有上文，已重新启动」。
+
+### 4.2.1 删除会话
+
+`SessionManager.remove(id)`：结束 pty、从内存列表移除、广播 `removed` 事件，
+渲染进程销毁对应 xterm 实例并切到下一个会话。备注存在 `agenthub.json` 里，删会话不会删备注。
+
+**坑：杀掉进程后旧 pty 的 exit 回调会把会话写回列表。**
+`pty.kill()` 会触发 `onExit`，它再发一条 `exit`/`update` 事件，
+渲染进程收到后 `upsertSession()` 又把会话加回去 —— 表现就是「删了还在」。
+
+解决：给每个会话一个**代次号** `gen`，换进程 / 删除时 `gen++`，
+所有 pty 回调先判断 `session.gen !== gen` 就直接返回（旧回调彻底失效）。
+渲染进程再加一层 `removedIds` 兜底，已删除的会话不会被复活。
+
+### 4.2.2 换模型后「起不来」
+
+同一个根因：换供应商要重启进程，旧 pty 退出时的 `exit` 事件把会话状态改成了 `exited`，
+界面看起来就是「换完模型起不来了」。代次号修好后，换供应商后终端会自动重开：
+
+```
+切换前终端含 M3.1-Flash: true
+PASS 换供应商后终端自动重开   deepseek-v4-flash · API Usage Billing
+PASS 状态仍是运行中           running
+PASS 模型/供应商已更新        deepseek/deepseek-v4-flash
+```
+
+### 4.2.2 备注的作用域
+
+| 位置 | 键 | 作用 |
+|---|---|---|
+| 会话自己的备注 | 会话 id | 同一目录多个会话互不覆盖 |
+| 目录默认备注 | `cwd:<规范化路径>` | 新会话启动时快照一份，来源是导入的 cmd manager 备注 |
+
+`setNote(id, ...)` 有 id 时只写会话自己那份；只有拿不到 id 时才写目录默认值。
+这样「改 A 的备注」不会影响同目录的 B，但新开的会话仍然能继承目录默认备注。
+
+### 4.3 Token 用量
+
+`src/usage.js` 扫描 transcript：Claude 取 `message.usage`，Codex 取 `token_count`，
+按模型 / 按天汇总。`<synthetic>` 之类的内部占位会过滤掉。
+账本存在 `agenthub.json` 的 `usage` 字段，扫描是幂等的（读文件尾部，不重复累加历史）。
+
+### 4.4 甘特图时间尺度
+
+顶部一排按钮：自动 / 30 分钟 / 1 小时 / 3 小时 / 6 小时 / 12 小时 / 1 天 / 3 天 / 7 天。
+选了固定窗口后：起点 = `now - 窗口`，早于起点的会话条带会被裁掉（不是消失），
+只显示窗口内的活动；没有活动的会话不会出现在列表里。
+「自动」按所有会话的实际时间范围铺满。
+
+### 4.4.2 供应商配置必须走 `--settings`（踩过的大坑）
+
+Claude Code 会把 `~/.claude/settings.json` 里的 `env` 合并进环境变量，而它的优先级
+**高于进程环境变量**。也就是说用 `ANTHROPIC_BASE_URL` / `ANTHROPIC_AUTH_TOKEN` /
+`ANTHROPIC_MODEL` 环境变量注入的供应商配置，会被全局配置整个盖掉 —— 表现就是
+「换了供应商，请求还是打到原来那家，于是报 `unknown model 'xxx'`」。
+
+原版 cmd manager 也是用 `--settings`（`--settings ...\cmd_manager_llm\window_N.json`），
+AgentHub 照同样的办法做：把会话要注入的 env 写成一个临时文件，再用 CLI 参数传进去
+（CLI 参数优先级最高）。
+
+```
+%TEMP%genthub-settings\claude-<hash>.json
+{
+  "env": {
+    "ANTHROPIC_BASE_URL": "https://api.deepseek.com/anthropic",
+    "ANTHROPIC_AUTH_TOKEN": "…",
+    "ANTHROPIC_MODEL": "deepseek-v4-flash",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL": "…", …
+  }
+}
+```
+
+启动命令变成：
+```
+cmd.exe /d /c ""…
+pm\claude.cmd" --session-id <uuid> --settings <上面那个文件>   --dangerously-skip-permissions --model deepseek-v4-flash --effort high"
+```
+
+**另一个坑**：`--session-id <uuid>` 指向一个**已经存在**的 transcript 时，Claude Code 直接拒绝启动
+（`Error: Session ID … is already in use.`）。所以：
+
+| 情况 | 重启时怎么带 id |
+|---|---|
+| 有上文（transcript 里有对话） | `--resume <同一个 uuid>` → 上下文接着走 |
+| 没上文、transcript 也不存在 | `--session-id <同一个 uuid>` → 从零开始，不报错 |
+| 没上文、但 transcript 已存在 | **换一个全新 uuid** → 否则撞 "already in use" |
+
+### 4.5 输入法（IME）
+
+- 终端：xterm.js 原生处理组字，拼音就地显示（见第 1 节）
+- **弹窗**：组字期间按回车（选候选词）不会触发「确认」，靠 `e.isComposing || keyCode === 229` 拦截
+- **全局快捷键**（`Ctrl+N` / `Ctrl+,`）同样在组字期间禁用
+- 状态栏实时显示「输入法组字中 / 就绪」
+
+#### 候选窗跑到最右侧：两个原因
+
+**（1）PTY 尺寸不对。** 之前 PTY 固定用 100×30 启动，而终端实际是 153×44，
+CLI 按错宽度排版，光标停在状态行末尾（整行满宽 → 屏幕最右侧）。
+现在渲染进程用一个隐藏的「尺子终端」（`TerminalManager._makeRuler`）量出终端区域能放多少列/行，
+启动会话时带上这个尺寸，CLI 一次就排版正确。
+
+**（2）光标没被放回输入框。** TUI 只有在收到「焦点变化」时才会把光标放回输入框；
+而 xterm 只在焦点真正变化时才给 pty 发焦点序列（`[?1004h` + `[I`），
+CLI 首帧渲染又会把光标甩回状态行末尾 —— 于是输入法候选窗就跟着跑到最右边。
+
+处理办法：
+
+| 时机 | 做法 |
+|---|---|
+| 启动 / 切换会话 | 自动 `term.focus()`，并在 1.2 / 2.6 / 4.2 秒各补一次「重新聚焦」 |
+| 终端输出后 | 400ms 后检查光标列号：只有落在终端宽度 55% 之后（说明被甩到最右）才重新聚焦 |
+| 重新聚焦 | `textarea.blur()` + `textarea.focus()`，强制 xterm 再发一次焦点序列 |
+
+注意：光标不在最右侧时**不动它**，否则用户正常打字会被打断；
+用户正在组字（`ime === 'composing'`）时也不动。
+
+> 单纯往 pty 再写一次 `[I` 没用 —— CLI 没开焦点上报模式时会直接忽略，
+> 必须让 xterm 重新发一次（blur + focus）。
+
+### 4.5.1 codex 启动失败
+
+codex 会报
+`the argument '--dangerously-bypass-approvals-and-sandbox' cannot be used with '--ask-for-approval'`：
+原来同时传了 `--dangerously-bypass-approvals-and-sandbox` 和 `-a never`，两者互斥。
+现在只传 `-a never -s danger-full-access --dangerously-bypass-hook-trust`
+（和「智能体参数」表里配的一致），并且**直接采用表里的启动命令**。
+
+另外发现：PTY 起来后 CLI 首帧来得很快，而渲染进程的终端实例可能还没建好，
+那批输出会被丢掉（终端一片空白）。现在 `TerminalManager` 会先缓存输出，
+终端建好时补写回去。
+
+几个实现细节：
+
+* **备注要先还原成目录**。`session_setting.toml` 里的键是 Claude Code 的会话 ID，
+  通过 `~/.claude/projects/*/<id>.jsonl` 里记录的 `cwd` 字段反查工作目录，
+  再挂到同目录的模板上（`wsl2` → Kyushu_isee、`agenthub` → Desktop、`整体架构` → myprojects）。
+* **去重**：模型配置按 `baseUrl + 模型` 去重，模板按 `目录 + 工具` 去重，导入不会产生重复项。
+* 供应商配置导入后会**自动成为当前默认**，新建会话时还会带上 `ANTHROPIC_BASE_URL` /
+  `ANTHROPIC_AUTH_TOKEN` / `ANTHROPIC_MODEL` / `CLAUDE_CODE_MAX_CONTEXT_TOKENS`。
+  启动日志里会打一份（token 打码）方便核对：
+  ```
+  [agenthub] session Desktop (claude) env: {"ANTHROPIC_BASE_URL":"https://api.minimaxi.com/anthropic", ...}
+  ```
+
+### 4.6 一键启动（固定图标）
+
+数据：`settings.pinnedLaunches = [{ id, name, cwd, tool, supplierId, model, effort }]`
+
+| 入口 | 行为 |
+|---|---|
+| 侧栏固定区 | 点图标 → `sessions.start({cwd, tool, supplierId, model})`，立刻启动并选中 |
+| 会话行 / 工程行（悬停） | 浮出三个工具图标（Claude / Codex / 命令窗口），点一下按该目录 + 当前默认供应商起 |
+| 会话「⋯」菜单 | 「固定这个组合」把当前配置加进固定区（同名同配置不重复加） |
+| 固定图标右键 | 移除该固定项 |
+
+固定区在所有视图下都显示在侧栏顶部；图标配色跟工具一致（Claude 橙 / Codex 蓝 / cmd 灰）。
+模型标签和启动图标占同一个位置：平时显示模型，悬停时淡出模型、浮出启动图标，宽度不会跳。
+
+### 4.7 任务栏图标与快捷方式
+
+| 东西 | 位置 | 说明 |
+|---|---|---|
+| 图标源 | `subproject/electron_app/output/make-icon.py` | 用 PIL 画闭环控制框图（渐变圆角底 + 白色线条），输出多尺寸 ico |
+| 图标产物 | `subproject/electron_app/build/icon.ico` / `icon.png` | 打包（electron-builder `win.icon`）和运行时（`win.setIcon`）都用它 |
+| 桌面快捷方式 | `AgentHub.lnk` | 指向 `node_modules\electron\dist\electron.exe`，参数是应用目录，图标同上 |
+| 重新生成 | `output/make-shortcut.ps1` | `run.bat` 启动时若快捷方式不存在会自动调一次 |
+
+快捷方式直接跑 electron.exe（不经 npm），所以启动不闪黑框。
+配合单实例锁：应用已开着时再点图标，`second-instance` 事件会把窗口
+`restore + center + show + focus`，不会开第二个实例。
+
+> PowerShell 5.1 读 `.ps1` 默认按 ANSI 解码，脚本文件必须存成 **UTF-8 带 BOM**，
+> 否则中文注释会让引号配对失败、报「字符串缺少终止符」。
+
+---
+
+
+### 4.8 终端粘贴卡顿 / 会话历史恢复（两个老问题）
+
+**粘贴根本不生效（按压 Ctrl+V 终端里出现 `^V`）。** 真正的原因在 xterm.js：
+它把 Ctrl+V 当成控制字符 `\x16` 直接写给 CLI，并 `preventDefault()` 掉了浏览器的原生粘贴，
+所以 CLIP 内容永远进不了终端（xterm 自己只认 Shift+Insert）。
+
+修法：用 `term.attachCustomKeyEventHandler` 接管
+
+| 按键 | 行为 |
+|---|---|
+| `Ctrl+V` / `Ctrl+Shift+V` | 读剪贴板（主进程 Electron `clipboard` IPC）→ `term.paste(text)`，正确处理 bracketed paste |
+| `Ctrl+Shift+C` | 复制选区 |
+| `Ctrl+C` | 只在**有选区**时复制，否则照旧发给 CLI 当中断键 |
+| 右键 | 有选区复制，没选区粘贴（和 Windows Terminal 一致） |
+
+剪贴板走主进程 IPC 而不是 `navigator.clipboard`，避免 file:// 下的权限/上下文问题。
+
+**粘贴卡顿。** 另一个原因是「自动重聚焦」太勤：
+每来一批终端输出就在 400ms 后检查光标，如果光标被 TUI 甩到屏幕最右就
+`textarea.blur() + focus()`。而 TUI 每次收到焦点变化都会**整屏重绘**，
+于是「输出 → 重绘 → 再检查 → 再重绘」形成抖动；粘贴时正好撞上 blur 窗口，
+粘贴事件就丢了（看起来像没粘上）。
+
+修法：
+- 检查间隔 400ms → **1200ms**（等输出真正安静下来）
+- **粘贴期间（1.5s）不动焦点**，组字期间也不动
+- 每个会话重聚焦**冷却 8 秒**，不可能再形成循环
+- 大段粘贴给一个 toast（「已粘贴 N 字符 / N 行」），让用户确认真的粘上了
+  （Claude Code 本身会把多行粘贴折叠成 `[Pasted text #1 +N lines]`，这是它的设计）
+
+**重启后看不到历史会话。** 根因：`SessionManager` 只把会话放在内存 `map` 里，
+应用退出就没了。修法：
+- 会话元数据 + 最近 16KB 输出写到 `%APPDATA%\AgentHub\sessions.json`（变更后 800ms 去抖保存）
+- 启动时 `loadSaved()` 把它们恢复成 **exited** 状态（不自动起进程）
+- 打开会话的「终端」页时，把存档输出补写到 xterm（`preload()`）
+- 打开「对话」页时照旧读 CLI 的 transcript（`~/.claude/projects/**/<cliSessionId>.jsonl`），
+  所以历史对话能完整显示
+- 点「重启」会用 `--resume <cliSessionId>` 接着聊（见 4.9：现在直接点会话就会接着跑）
+
+
+**顺带修的性能问题**：`session.output = (output + data).slice(-64KB)` 每来一个
+chunk 就切一次大字符串（Claude Code 流式输出时 chunk 很密），改成超过 2 倍上限才裁剪。
+
+### 4.9 点开旧会话 = 原地接着跑（不是另开一个）
+
+需求原文：「退出后再打开会话要保留之前的历史会话信息，**再次点开会话后直接启动，
+而不是又重新开一个窗口**」。
+
+原来有两个毛病：
+
+| 毛病 | 原因 |
+|---|---|
+| 点开会话只是「看看」 | 侧栏点击走的是 `selectSession()`，只切视图，不起进程 |
+| 点「重启」会**多出一个会话** | 走的是 `api.sessions.start()` —— 新建一个 id 新的会话条目，旧条目还在列表里，看起来像「重开了一个」 |
+
+改成**原地恢复**（`SessionManager.resume(id)`）：
+
+- **会话 ID 不变** → 备注、对话记录、侧栏位置、推送开关全部还在
+- **历史输出留着** → 终端里能看到上次干到哪了（`output` 不清空）
+- **进程用 `--resume <cliSessionId>` 接回上次的对话** → Claude Code 接着上文的上下文继续
+- 供应商按 `supplierId` 找回原来那家（存档里只存了 id，恢复出来的会话没有 supplier 对象）
+
+实现上复用 `_respawn()`（原先给「换供应商」用的原地重启）：它只换 pty、不换会话对象，
+再靠**代次号**（`gen`）让旧 pty 的回调失效。
+
+细节：
+
+- 恢复出来的会话 `cliSessionId` 可能对应一个**没有对话内容**的 transcript
+  （比如上次刚起来就被关掉了）——`--resume` 会报「No conversation found」，
+  所以 `_respawn()` 先问 `history.hasConversation()`；没有上文且 transcript 已存在时
+  换一个新 uuid 从零开始（否则 Claude Code 报「Session ID ... is already in use」）。
+- 侧栏点击的行为现在是：**运行中 → 只切过去；已退出 → 原地拉起来**。
+  正在跑的会话再点一次不会起第二个进程（`status === 'running'` 直接返回）。
+- 头部按钮文案也跟着变：已退出的会话显示「继续」而不是「重启」。
+
+验证（CDP 驱动，`output/test-inplace-resume.mjs`）：重开 App 后会话/备注/对话历史/终端输出
+都在；点一次会话后 —— 会话数不变、会话 ID 不变、`cliSessionId` 不变、状态变 running、
+有 pid、终端里能看到上次的对话。
+
+## 5. 开屏动画与图标
+
+**开屏**（参考 Antigravity 的启动节奏，全程约 1.9 秒，点一下可跳过）：
+闭环标记逐笔描线（0.08s 起，四条边错峰 0.32 / 0.5 / 0.68 / 0.9s）→
+`AgentHub` 字标淡入（1.02s）→ 英文字幕 + 扫描线（1.2s）→ 整体模糊淡出（0.46s）→
+工作区错峰入场（活动栏 1.3s → 侧边栏 → 卡片 → 标题 1.38s → 页签 1.44s → 内容 1.5s → 状态栏 1.58s）。
+**开屏只显示英文**（`AgentHub` / `MULTI-SESSION CLI ORCHESTRATOR`），不出现中文。
+
+**图标全部换成控制系统的符号**（`renderer/app/icons.js`）：
+
+| 位置 | 图标 | 含义 |
+|---|---|---|
+| 会话 | 方框 + 反馈回路 | 闭环控制框图 |
+| 工程目录 | 机器人 | 群体机器人 |
+| 时间线 | 阻尼振荡曲线 | 阶跃响应 |
+| 模型供应商 | 双数据源汇流 | 多源切换 |
+| API 用量 | 仪表盘 | 计量 |
+| 关于 | ∫ | 积分环节 |
+| 新建会话 | 靶心 + 加号 | 设定值 |
+| 独立窗口 | 两个视窗 | 分屏 |
+| 结束 | 方波 | 控制信号 |
+| 品牌标记 | 闭环框图 | 同「会话」 |
+
+---
+
+## 6. 数据流
+
+```
+主进程                                   渲染进程
+──────                                   ────────
+SessionManager                          TerminalManager
+  └ node-pty (ConPTY)  ──data──►  IPC   └ xterm.Terminal
+        ▲                              │
+        └──────write(data)──────IPC    │  onData
+                                       ▼
+                                     主进程写回 pty
+```
+
+* 会话元数据（名称、目录、模型、供应商、状态、备注）存在 `%APPDATA%\AgentHub\agenthub.json`。
+* **对话历史**直接读 CLI 自己的 transcript，不额外采集：
+  * Claude Code → `~/.claude/projects/<cwd变形>/<uuid>.jsonl`
+  * Codex → `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`
+  * cwd 变形规则：非字母数字全换成 `-`。
+
+---
+
+## 7. 目录
+
+```
+subproject/electron_app/
+├─ main.js            Electron 主进程：窗口、IPC、路由
+├─ preload.js         contextBridge 暴露的受限 API
+├─ src/
+│  ├─ sessions.js     会话管理（node-pty 生命周期）
+│  ├─ commands.js     命令行工具探测与命令拼装
+│  ├─ history.js      读取 Claude Code / Codex 的对话记录
+│  ├─ migrate.js      cmd manager 数据扫描与导入
+│  └─ store.js        设置 / 备注 / 目录 / 模型配置 / 模板持久化
+├─ renderer/
+│  ├─ index.html      外壳 + 开屏层
+│  ├─ styles/theme.css  主题与全部动画
+│  └─ app/
+│     ├─ main.js      状态与视图调度
+│     ├─ terminal.js  xterm.js 封装（含输入法状态监听）
+│     ├─ timeline.js  活动时间线（甘特图）
+│     ├─ panels.js    欢迎页 / 概览 / 对话
+│     ├─ dialog.js    新建会话 / 设置 / 数据导入
+│     ├─ icons.js     控制主题的内联 SVG 图标
+│     └─ util.js      小工具
+├─ input/             配置与素材
+└─ output/            运行日志、打包产物
+```
+
+---
+
+## 8. 已知边界
+
+* 终端里的中文由 xterm.js 渲染，**依赖系统装了中文字体**；缺字体时会出现方框（不影响输入）。
+* `.cmd` 垫片通过 `cmd.exe /d /c` 启动，多一层 cmd 进程；对 TUI 程序无影响。
+* 会话在应用退出后不会自动恢复，下次手动「重启」即可（可以填会话 ID 续上之前的对话）。
+* 单实例锁：重复启动只会把已有窗口叫到前台，不会开第二个实例。
+
