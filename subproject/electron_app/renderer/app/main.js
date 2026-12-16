@@ -721,6 +721,7 @@ function renderMain() {
       onActivate: async (sup) => {
         state.activeSupplierId = sup.id;
         await api.suppliers.setActive(sup.id);
+        state.settings = { ...state.settings, activeSupplierId: sup.id };
         renderSidebar();
         renderMain();
         toast(`当前供应商：${sup.name}`);
@@ -728,6 +729,7 @@ function renderMain() {
       onToggle: async (sup) => {
         await api.suppliers.upsert({ ...sup, enabled: sup.enabled === false });
         state.suppliers = await api.suppliers.list();
+        state.providers = state.suppliers;
         renderSidebar();
         renderMain();
       },
@@ -736,6 +738,7 @@ function renderMain() {
       onRemove: async (sup) => {
         if (!confirm(`删除供应商「${sup.name}」？\n\n只删本机这份配置，不会动你的 API 账户。`)) return;
         state.suppliers = await api.suppliers.remove(sup.id);
+        state.providers = state.suppliers;
         state.settings = await api.settings.get();
         state.activeSupplierId = state.settings.activeSupplierId || (state.suppliers[0] && state.suppliers[0].id) || '';
         renderSidebar();
@@ -907,6 +910,7 @@ async function showSupplierEditor(sup) {
   if (!res) return;
   await api.suppliers.upsert(res);
   state.suppliers = await api.suppliers.list();
+  state.providers = state.suppliers;
   renderSidebar();
   renderMain();
   toast(sup ? '供应商已更新' : '供应商已添加');
@@ -967,6 +971,9 @@ function selectSession(id, opts = {}) {
 
 async function newSession(cwd) {
   if (typeof cwd !== 'string') cwd = '';
+  // 供应商/模型可能刚在「模型供应商」里改过：每次打开弹窗前重新拉一份，避免用启动时的旧列表
+  state.providers = await api.suppliers.list();
+  state.suppliers = state.providers;
   const payload = await showNewSession({
     settings: state.settings, projects: state.projects, cwd, api,
     providers: state.providers, templates: state.templates,
@@ -1039,6 +1046,9 @@ async function openSettings() {
   if (!patch) return;
   state.settings = await api.settings.save(patch);
   state.providers = await api.providers.list();
+  state.suppliers = state.providers;
+  state.settings = await api.settings.get();
+  state.activeSupplierId = state.settings.activeSupplierId || (state.suppliers[0] && state.suppliers[0].id) || '';
   toast('设置已保存');
 }
 
