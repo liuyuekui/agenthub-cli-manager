@@ -3,12 +3,26 @@ chcp 65001 >nul
 setlocal
 
 rem ============================================================
-rem  AgentHub —— 启动 Tauri 2 + Rust 版
+rem  AgentHub - 启动 Tauri 2 + Rust 版
 rem  首次会先编译 release（需要 Rust 工具链），之后直接启动
 rem ============================================================
 
 set APP_DIR=%~dp0subproject\tauri_app\src-tauri
 set EXE=%APP_DIR%\target\release\agenthub.exe
+
+rem ---- 找 cargo：先看 PATH，再看常见安装位置 ----
+where cargo >nul 2>&1
+if errorlevel 1 (
+  for %%D in (
+    "%USERPROFILE%\.cargo\bin"
+    "D:\msys64\ucrt64\bin"
+    "C:\msys64\ucrt64\bin"
+    "D:\Rust\.cargo\bin"
+    "%LOCALAPPDATA%\Programs\Rust\bin"
+  ) do (
+    if exist "%%~D\cargo.exe" set "PATH=%%~D;%PATH%"
+  )
+)
 
 where cargo >nul 2>&1
 if errorlevel 1 (

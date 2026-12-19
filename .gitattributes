@@ -1,10 +1,12 @@
 # 统一换行：仓库里存 LF，检出时按平台处理
 * text=auto eol=lf
 
-# Windows 脚本必须是 CRLF，否则 cmd.exe 会报「系统找不到指定的路径」
-*.bat text eol=crlf
-*.cmd text eol=crlf
-*.ps1 text eol=crlf
+# Windows 脚本：cmd.exe / PowerShell 按本地代码页读，UTF-8 中文会乱码，
+# 所以 .bat/.cmd 用 GBK 编码存库（标记 binary，git 不做编码转换）。
+# .ps1 是 UTF-8 带 BOM（PowerShell 5.1 的要求），也不能被 git 转换。
+*.bat binary
+*.cmd binary
+*.ps1 binary
 
 # 二进制
 *.png binary
