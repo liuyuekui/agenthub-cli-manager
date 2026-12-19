@@ -258,6 +258,41 @@ try {
       });
       check('手机接口 POST /api/hook（Stop）', !!(hookRes.ok && hookRes.kind === 'Stop' && hookRes.title === '对话完成'), JSON.stringify(hookRes));
 
+      // hook 必须「不阻塞」：Claude Code 用 curl -m 5，超时就认为 hook 失败。
+      // 之前推送是 await 的，Bark 慢一点就超时 → 表现是「开了推送但手机收不到」。
+      const hookFast = await (async () => {
+        const t0 = Date.now();
+        const r = await httpJson('/api/hook', {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ hook_event_name: 'Stop', session_id: sv.cliSessionId, last_assistant_message: 'timing' }),
+        });
+        return { ms: Date.now() - t0, ok: r.ok };
+      })();
+      check('hook 响应够快（不阻塞推送）', hookFast.ok && hookFast.ms < 2000, `${hookFast.ms} ms`);
+
+      // hook 事件必须能被解析：Content-Type 缺失时不能 415
+      const hookNoCt = await (async () => {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 5000);
+        try {
+          const res = await fetch(BASE + '/api/hook', {
+            method: 'POST',
+            headers: { 'content-type': 'text/plain' },   // 故意用错类型
+            body: JSON.stringify({ hook_event_name: 'Stop', session_id: sv.cliSessionId }),
+            signal: ctrl.signal,
+          });
+          const text = await res.text();
+          return { status: res.status, body: text.slice(0, 80) };
+        } catch (e) {
+          return { status: 0, body: e.message };
+        } finally { clearTimeout(timer); }
+      })();
+      check('hook 不挑 Content-Type（错类型也能收）', hookNoCt.status === 200 && /"ok":true/.test(hookNoCt.body),
+        JSON.stringify(hookNoCt));
+
+      // 中文不能乱码
+      check('hook 响应中文不乱码', hookRes.title === '对话完成', `title=${hookRes.title}`);
+
       // SSE 广播
       const sseText = await (async () => {
         const ctrl = new AbortController();

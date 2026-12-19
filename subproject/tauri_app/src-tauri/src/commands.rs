@@ -518,8 +518,12 @@ pub fn build_hooks(port: u16) -> Option<Value> {
     if std::fs::create_dir_all(&dir).is_err() {
         return None;
     }
+    // 必须带 Content-Type: application/json ——
+    // axum 的 Json 提取器会按 Content-Type 决定怎么解，
+    // 没有它就直接 415 "Expected request with `Content-Type: application/json`"，
+    // 事件根本进不来（表现就是「开了推送但手机收不到」）。
     let content = format!(
-        "@echo off\r\n\"{}\" -s -m 5 -X POST http://127.0.0.1:{}/api/hook --data-binary @-\r\n",
+        "@echo off\r\n\"{}\" -s -m 5 -X POST http://127.0.0.1:{}/api/hook -H \"Content-Type: application/json\" --data-binary @-\r\n",
         curl, port
     );
     if std::fs::write(&bat, content).is_err() {

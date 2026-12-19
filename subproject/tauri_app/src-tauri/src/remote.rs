@@ -27,6 +27,7 @@ use std::convert::Infallible;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::{broadcast, watch};
+use tauri::Emitter;
 
 pub struct RemoteCtx {
     pub manager: Arc<Mutex<SessionManager>>,
@@ -93,6 +94,8 @@ impl RemoteCtx {
         settings.get("mobile").cloned().unwrap_or_else(|| json!({}))
     }
 
+
+
     /// 推送到手机
     pub async fn push_to_phone(&self, msg: Value) -> Value {
         let cfg = self.mobile_cfg();
@@ -126,6 +129,12 @@ impl RemoteCtx {
         }
     }
 
+    /// 这个会话是否开了推送？
+    ///
+    /// 注意：推送开关是按 **AgentHub 的会话 id**（`s_xxx`）存的，
+    /// 但 hook 事件带来的是 **CLI 的 session_id**（Claude 是 UUID）——
+    /// 两者不是一个东西，直接拿 hook 的 id 去查表永远查不到。
+    /// 所以先用 cliSessionId 反查出会话 id，再判断。
     fn push_allowed(&self, session_id: &str) -> bool {
         let cfg = self.mobile_cfg();
         if !cfg.get("enabled").map(truthy).unwrap_or(false) {
@@ -134,28 +143,30 @@ impl RemoteCtx {
         if cfg.get("allSessions").map(truthy).unwrap_or(false) {
             return true;
         }
-        cfg.get("sessionPush")
-            .and_then(|sp| sp.get(session_id))
-            .map(truthy)
-            .unwrap_or(false)
+        let sp = match cfg.get("sessionPush") {
+            Some(v) => v,
+            None => return false,
+        };
+        // 直接命中（hook 带来的就是 AgentHub 会话 id）
+        if sp.get(session_id).map(truthy).unwrap_or(false) {
+            return true;
+        }
+        // 反查：CLI 的 session_id → AgentHub 会话 id
+        let views = {
+            let m = lock_safe(&self.manager);
+            m.list()
+        };
+        let list = as_array(Some(&views));
+        if let Some(s) = list
+            .iter()
+            .find(|x| jstr(x, "cliSessionId") == session_id)
+        {
+            return sp.get(jstr(s, "id")).map(truthy).unwrap_or(false);
+        }
+        false
     }
 
-    fn on_push_result(&self, what: &str, res: &Value) {
-        if res.get("ok").and_then(|v| v.as_bool()) == Some(true) {
-            return;
-        }
-        let reason = {
-            let e = jstr(res, "error");
-            if !e.is_empty() { e } else { jstr(res, "text") }
-        };
-        let reason = if reason.is_empty() { "未知原因".to_string() } else { reason };
-        let payload = json!({
-            "ok": false,
-            "msg": format!("{}：推送失败（{}）", what, reason)
-        });
-        use tauri::Emitter;
-        let _ = self.app.emit("push:result", payload);
-    }
+
 
     /// Claude Code hook 事件
     pub async fn handle_hook(&self, body: &Value) -> Value {
@@ -238,9 +249,11 @@ impl RemoteCtx {
             }
         };
 
+        // 允许推送的判断：优先用反查到的 AgentHub 会话 id；
+        // 找不到会话时退回用 hook 带来的 id（这样「所有会话都推」仍然生效）
         let allow = match &s {
             Some(v) => self.push_allowed(&jstr(v, "id")),
-            None => false,
+            None => self.push_allowed(&session_id),
         };
         if !allow {
             push = false;
@@ -252,12 +265,33 @@ impl RemoteCtx {
             json!({ "kind": kind, "sessionId": session_id, "title": title, "text": text, "at": at, "pushed": push }),
         );
         if push {
-            let res = self
-                .push_to_phone(json!({
-                    "title": title, "body": text, "level": level, "tags": "robot", "group": "AgentHub"
-                }))
-                .await;
-            self.on_push_result(&title, &res);
+            // 推送放到后台任务里跑 —— 绝不能阻塞 hook 响应：
+            // Bark/ntfy 是公网请求，慢一点就会拖过 curl 的超时（Claude Code 会认为 hook 失败），
+            // 「Stop」事件也会迟迟不返回。
+            let cfg = self.mobile_cfg();
+            let app = self.app.clone();
+            let payload = json!({
+                "title": title, "body": text, "level": level,
+                "tags": "robot", "group": "AgentHub"
+            });
+            let title_bg = title.clone();
+            tauri::async_runtime::spawn(async move {
+                let res = notify::push(&cfg, &payload).await;
+                if !(res.get("ok").and_then(|v| v.as_bool()) == Some(true)) {
+                    let reason = {
+                        let e = jstr(&res, "error");
+                        if !e.is_empty() { e } else { jstr(&res, "text") }
+                    };
+                    let reason = if reason.is_empty() { "未知原因".to_string() } else { reason };
+                    let _ = app.emit(
+                        "push:result",
+                        json!({
+                            "ok": false,
+                            "msg": format!("{}：推送失败（{}）", title_bg, reason)
+                        }),
+                    );
+                }
+            });
         }
         json!({ "kind": kind, "sessionId": session_id, "title": title, "pushed": push })
     }
@@ -430,6 +464,32 @@ impl RemoteCtx {
 /* HTTP handlers                                                       */
 /* ------------------------------------------------------------------ */
 
+
+/// 给 JSON 响应补上 charset=utf-8
+///
+/// axum 的 `Json` 只写 `application/json`（没有 charset），
+/// Windows PowerShell 之类的客户端会按本地编码解 → 中文变乱码。
+async fn add_json_charset(
+    req: axum::http::Request<axum::body::Body>,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let res = next.run(req).await;
+    let ct = res.headers().get(axum::http::header::CONTENT_TYPE);
+    let needs = match ct.and_then(|v| v.to_str().ok()) {
+        Some(v) => v.starts_with("application/json") && !v.contains("charset"),
+        None => false,
+    };
+    if !needs {
+        return res;
+    }
+    let (mut parts, body) = res.into_parts();
+    parts.headers.insert(
+        axum::http::header::CONTENT_TYPE,
+        axum::http::HeaderValue::from_static("application/json; charset=utf-8"),
+    );
+    axum::response::Response::from_parts(parts, body)
+}
+
 async fn panel() -> Html<&'static str> {
     Html(include_str!("panel.html"))
 }
@@ -519,7 +579,19 @@ async fn api_command(
     Json(Value::Object(out))
 }
 
-async fn api_hook(State(ctx): State<Arc<RemoteCtx>>, Json(body): Json<Value>) -> Json<Value> {
+/// hook 事件入口。
+///
+/// 用 `Bytes` 而不是 `Json<Value>`：Json 提取器会按 Content-Type 决定怎么处理，
+/// 少了 `Content-Type: application/json` 就直接 415 拒收（事件进不来）。
+/// 这里自己解：不管来的是什么 Content-Type，只要 body 是 JSON 就当 JSON 解析。
+async fn api_hook(State(ctx): State<Arc<RemoteCtx>>, body: axum::body::Bytes) -> Json<Value> {
+    let body: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(err) => {
+            eprintln!("[agenthub] hook 事件不是合法 JSON: {err}");
+            return Json(json!({ "ok": false, "error": format!("bad json: {err}") }));
+        }
+    };
     let res = ctx.handle_hook(&body).await;
     let mut out = Map::new();
     out.insert("ok".into(), json!(true));
@@ -530,6 +602,7 @@ async fn api_hook(State(ctx): State<Arc<RemoteCtx>>, Json(body): Json<Value>) ->
     }
     Json(Value::Object(out))
 }
+
 
 async fn api_events(
     State(ctx): State<Arc<RemoteCtx>>,
@@ -600,6 +673,10 @@ pub fn start_server(
         .route("/api/events", get(api_events))
         .fallback(fallback)
         .layer(tower_http::cors::CorsLayer::permissive())
+        // 统一给 JSON 响应补 charset=utf-8：
+        // axum 的 Json 只写 application/json（无 charset），
+        // 部分客户端（Windows PowerShell 等）会按 ISO-8859-1 解码 → 中文乱码。
+        .layer(axum::middleware::from_fn(add_json_charset))
         .with_state(ctx.clone());
 
     tauri::async_runtime::spawn(async move {
