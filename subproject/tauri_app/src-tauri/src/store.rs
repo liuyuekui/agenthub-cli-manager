@@ -2,6 +2,7 @@
 //! 设置 / 备注 / 工程目录 / 模板 / 固定启动项 / 供应商 / 用量账本。
 //! 数据模型和 Electron 版 `src/store.js` 完全兼容（同一份 JSON 文件）。
 
+use crate::lockutil::*;
 use crate::util::*;
 use serde_json::{json, Map, Value};
 use std::fs;
@@ -133,7 +134,7 @@ impl Store {
             data: Mutex::new(data),
         };
         {
-            let mut d = store.data.lock().unwrap();
+            let mut d = lock_safe(&store.data);
             Self::dedupe_suppliers(&mut d);
 
             // 活动供应商失效 → 挑一家启用的当默认
@@ -210,7 +211,7 @@ impl Store {
 
     pub fn persist(&self) {
         let Some(file) = &self.file else { return };
-        let data = self.data.lock().unwrap().clone();
+        let data = lock_safe(&self.data).clone();
         if let Some(parent) = file.parent() {
             let _ = fs::create_dir_all(parent);
         }
@@ -227,12 +228,12 @@ impl Store {
     /* ---------------------------- 设置 ---------------------------- */
 
     pub fn get_settings(&self) -> Value {
-        let d = self.data.lock().unwrap();
+        let d = lock_safe(&self.data);
         d.get("settings").cloned().unwrap_or_else(|| json!({}))
     }
 
     pub fn save_settings(&self, patch: &Value) -> Value {
-        let mut d = self.data.lock().unwrap();
+        let mut d = lock_safe(&self.data);
         if let Some(settings) = d.get_mut("settings") {
             merge_top(settings, patch);
             if let Some(p) = patch.get("provider") {
@@ -251,7 +252,7 @@ impl Store {
     /* ---------------------------- 备注 ---------------------------- */
 
     pub fn get_note(&self, id: &str, cwd: &str) -> String {
-        let d = self.data.lock().unwrap();
+        let d = lock_safe(&self.data);
         let notes = d.get("notes");
         let get = |key: &str| -> String {
             notes
@@ -279,7 +280,7 @@ impl Store {
     pub fn set_note(&self, id: &str, note: &str, cwd: &str) -> String {
         let text = note.to_string();
         {
-            let mut d = self.data.lock().unwrap();
+            let mut d = lock_safe(&self.data);
             if d.get("notes").map(|n| n.is_object()).unwrap_or(false) {
                 if !id.is_empty() {
                     d["notes"][id] = json!(text);
@@ -296,7 +297,7 @@ impl Store {
         if id.is_empty() || cwd.is_empty() {
             return;
         }
-        let mut d = self.data.lock().unwrap();
+        let mut d = lock_safe(&self.data);
         let has_own = d
             .get("notes")
             .and_then(|n| n.as_object())
@@ -319,7 +320,7 @@ impl Store {
     /* ---------------------------- 工程目录 ---------------------------- */
 
     pub fn list_projects(&self) -> Value {
-        let d = self.data.lock().unwrap();
+        let d = lock_safe(&self.data);
         let mut list = as_array(d.get("projects"));
         list.sort_by(|a, b| {
             let x = a.get("lastUsed").and_then(|v| v.as_f64()).unwrap_or(0.0);
@@ -334,7 +335,7 @@ impl Store {
             return self.list_projects();
         }
         {
-            let mut d = self.data.lock().unwrap();
+            let mut d = lock_safe(&self.data);
             let mut list = as_array(d.get("projects"));
             let now = now_ms();
             if let Some(found) = list.iter_mut().find(|p| jstr(p, "path") == dir) {
@@ -350,7 +351,7 @@ impl Store {
 
     pub fn remove_project(&self, dir: &str) -> Value {
         {
-            let mut d = self.data.lock().unwrap();
+            let mut d = lock_safe(&self.data);
             let list: Vec<Value> = as_array(d.get("projects"))
                 .into_iter()
                 .filter(|p| jstr(p, "path") != dir)
@@ -364,14 +365,14 @@ impl Store {
     /* ---------------------------- 模板 ---------------------------- */
 
     pub fn list_templates(&self) -> Value {
-        let d = self.data.lock().unwrap();
+        let d = lock_safe(&self.data);
         Value::Array(as_array(d.get("templates")))
     }
 
     /* ---------------------------- 固定启动项 ---------------------------- */
 
     pub fn list_pinned(&self) -> Value {
-        let d = self.data.lock().unwrap();
+        let d = lock_safe(&self.data);
         Value::Array(as_array(d.get("settings").and_then(|s| s.get("pinnedLaunches"))))
     }
 
@@ -387,7 +388,7 @@ impl Store {
 
     pub fn add_pinned(&self, spec: &Value) -> Value {
         {
-            let mut d = self.data.lock().unwrap();
+            let mut d = lock_safe(&self.data);
             let mut list = as_array(d.get("settings").and_then(|s| s.get("pinnedLaunches")));
             let key = Self::pin_key(spec);
             if !list.iter().any(|p| Self::pin_key(p) == key) {
@@ -409,7 +410,7 @@ impl Store {
 
     pub fn remove_pinned(&self, id: &str) -> Value {
         {
-            let mut d = self.data.lock().unwrap();
+            let mut d = lock_safe(&self.data);
             let list: Vec<Value> = as_array(d.get("settings").and_then(|s| s.get("pinnedLaunches")))
                 .into_iter()
                 .filter(|p| jstr(p, "id") != id)
@@ -423,7 +424,7 @@ impl Store {
     /* ---------------------------- 推送开关 ---------------------------- */
 
     pub fn push_enabled_for(&self, session_id: &str) -> bool {
-        let d = self.data.lock().unwrap();
+        let d = lock_safe(&self.data);
         let m = d.get("settings").and_then(|s| s.get("mobile"));
         let Some(m) = m else { return false };
         if !m.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false) {
@@ -440,7 +441,7 @@ impl Store {
 
     pub fn set_session_push(&self, session_id: &str, on: bool) -> bool {
         {
-            let mut d = self.data.lock().unwrap();
+            let mut d = lock_safe(&self.data);
             if !d["settings"]["mobile"].is_object() {
                 d["settings"]["mobile"] = default_mobile();
             }
@@ -458,7 +459,7 @@ impl Store {
     }
 
     pub fn list_session_push(&self) -> Value {
-        let d = self.data.lock().unwrap();
+        let d = lock_safe(&self.data);
         let m = d.get("settings").and_then(|s| s.get("mobile"));
         let all = m
             .and_then(|x| x.get("allSessions"))
@@ -474,14 +475,14 @@ impl Store {
     /* ---------------------------- 智能体参数 ---------------------------- */
 
     pub fn list_agents(&self) -> Vec<Value> {
-        let d = self.data.lock().unwrap();
+        let d = lock_safe(&self.data);
         as_array(d.get("agents"))
     }
 
     /* ---------------------------- 供应商 ---------------------------- */
 
     pub fn list_suppliers(&self) -> Value {
-        let d = self.data.lock().unwrap();
+        let d = lock_safe(&self.data);
         Value::Array(as_array(d.get("suppliers")))
     }
 
@@ -489,14 +490,14 @@ impl Store {
         if id.is_empty() {
             return None;
         }
-        let d = self.data.lock().unwrap();
+        let d = lock_safe(&self.data);
         as_array(d.get("suppliers"))
             .into_iter()
             .find(|s| jstr(s, "id") == id)
     }
 
     pub fn get_active_supplier(&self) -> Option<Value> {
-        let d = self.data.lock().unwrap();
+        let d = lock_safe(&self.data);
         let list = as_array(d.get("suppliers"));
         let id = jstr(&d["settings"], "activeSupplierId");
         if let Some(s) = list.iter().find(|s| jstr(s, "id") == id) {
@@ -507,7 +508,7 @@ impl Store {
 
     pub fn set_active_supplier(&self, id: &str) -> Option<Value> {
         {
-            let mut d = self.data.lock().unwrap();
+            let mut d = lock_safe(&self.data);
             d["settings"]["activeSupplierId"] = json!(id);
         }
         self.persist();
@@ -531,7 +532,7 @@ impl Store {
             clean["companyConfigs"] = json!([]);
         }
         {
-            let mut d = self.data.lock().unwrap();
+            let mut d = lock_safe(&self.data);
             let mut list = as_array(d.get("suppliers"));
             if let Some(pos) = list.iter().position(|s| jstr(s, "id") == id) {
                 let mut merged = list[pos].clone();
@@ -549,7 +550,7 @@ impl Store {
 
     pub fn remove_supplier(&self, id: &str) -> Value {
         {
-            let mut d = self.data.lock().unwrap();
+            let mut d = lock_safe(&self.data);
             let list: Vec<Value> = as_array(d.get("suppliers"))
                 .into_iter()
                 .filter(|s| jstr(s, "id") != id)
@@ -566,7 +567,7 @@ impl Store {
     }
 
     pub fn model_color(&self, model: &str) -> String {
-        let d = self.data.lock().unwrap();
+        let d = lock_safe(&self.data);
         for s in as_array(d.get("suppliers")) {
             for m in as_array(s.get("models")) {
                 if jstr(&m, "name") == model {
@@ -742,7 +743,7 @@ impl Store {
 
     pub fn apply_import(&self, scan: &Value) -> Value {
         let mut added = 0i64;
-        let mut d = self.data.lock().unwrap();
+        let mut d = lock_safe(&self.data);
 
         let mut suppliers = as_array(d.get("suppliers"));
         for s in as_array(scan.get("suppliers")) {
@@ -844,7 +845,7 @@ impl Store {
     /* ---------------------------- 用量账本 ---------------------------- */
 
     pub fn record_usage(&self, model: &str, day: &str, at: i64, input: f64, output: f64, cache_read: f64, cache_write: f64) {
-        let mut d = self.data.lock().unwrap();
+        let mut d = lock_safe(&self.data);
         let usage = &mut d["usage"];
         let bump = |bucket: &mut Value, key: &str| {
             if !bucket.is_object() {
@@ -877,13 +878,13 @@ impl Store {
     }
 
     pub fn get_usage(&self) -> Value {
-        let d = self.data.lock().unwrap();
+        let d = lock_safe(&self.data);
         d.get("usage").cloned().unwrap_or_else(|| json!({}))
     }
 
     pub fn reset_usage(&self) -> Value {
         {
-            let mut d = self.data.lock().unwrap();
+            let mut d = lock_safe(&self.data);
             d["usage"] = json!({ "byModel": {}, "byDay": {}, "bySupplier": {} });
         }
         self.persist();

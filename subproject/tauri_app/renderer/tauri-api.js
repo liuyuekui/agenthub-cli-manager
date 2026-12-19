@@ -25,6 +25,21 @@
     };
   };
 
+  // 崩溃 / 手机服务不可用：把后端的诊断信息透到界面上
+  // （GUI 程序没有 stderr，用户只会看到「闪退」，必须让他看到原因）
+  if (T.event && typeof T.event.listen === 'function') {
+    T.event.listen('panic', (e) => {
+      const p = e.payload || {};
+      console.error('[agenthub] panic:', p.message, p.log);
+      if (window.__agenthub_notify) window.__agenthub_notify('panic', p);
+    }).catch(() => {});
+    T.event.listen('remote:disabled', (e) => {
+      const p = e.payload || {};
+      console.warn('[agenthub] 手机联动服务未启动:', p.reason);
+      if (window.__agenthub_notify) window.__agenthub_notify('remote:disabled', p);
+    }).catch(() => {});
+  }
+
   window.api = {
     info: () => invoke('app_info', null),
 

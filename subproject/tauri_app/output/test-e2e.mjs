@@ -158,6 +158,17 @@ try {
     check('xterm unicode11 + search addon 已加载', motion.unicode11 && motion.searchAddon,
       `unicode11=${motion.unicode11} search=${motion.searchAddon}`);
 
+    // 4.2 崩溃可诊断：panic hook + 锁中毒防护
+    const crash = await ev(`(() => {
+      const css = [...document.styleSheets].flatMap(s => { try { return [...s.cssRules].map(r => r.cssText); } catch { return []; } }).join('\\n');
+      return {
+        hasNotifyHook: typeof window.__agenthub_notify === 'function',
+        hasToast: typeof document.querySelector('#toast') === 'object',
+      };
+    })()`);
+    check('崩溃提示通道已接上（panic → toast）', crash.hasNotifyHook && crash.hasToast,
+      JSON.stringify(crash));
+
     // 5. 启动 cmd 会话（PTY）
     const started = await ev(`window.api.sessions.start({ cwd: ${JSON.stringify(TEST_DIR)}, tool: 'cmd', cols: 100, rows: 30 })`);
     check('sessions.start 启动 cmd 会话（PTY）', !!(started && started.id && started.status === 'running' && started.pid),

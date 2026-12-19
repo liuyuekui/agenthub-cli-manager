@@ -1,6 +1,7 @@
 //! 会话管理：每个会话一个独立 ConPTY 伪终端（portable-pty），
 //! 对齐 Electron 版 `src/sessions.js` 的全部行为（原地恢复、换供应商重启、代次号等）。
 
+use crate::lockutil::*;
 use crate::commands::{
     build_command, build_hooks, env_from_provider, model_switch_command, write_env_settings,
     BuildSession,
@@ -544,7 +545,7 @@ impl SessionManager {
                             }
                             let Some(arc) = weak.upgrade() else { break };
                             let (sink, evt) = {
-                                let mut m = arc.lock().unwrap();
+                                let mut m = lock_safe(&arc);
                                 let (sink, evt) = {
                                     let Some(s) = m
                                         .sessions
@@ -599,7 +600,7 @@ impl SessionManager {
                 }
                 let Some(arc) = weak.upgrade() else { return };
                 let (sink, evts) = {
-                    let mut m = arc.lock().unwrap();
+                    let mut m = lock_safe(&arc);
                     let Some(pos) = m
                         .sessions
                         .iter()

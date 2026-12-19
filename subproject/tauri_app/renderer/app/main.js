@@ -62,6 +62,16 @@ const terms = new TerminalManager($('#term-wrap'), {
 // 自测脚本要能触到内部（命令面板 / 终端搜索）
 window.__agenthub = { terms, state, renderSidebar, openCommandPalette, switchView };
 
+// 后端的诊断事件（崩溃 / 手机服务不可用）→ 界面提示
+window.__agenthub_notify = (kind, payload) => {
+  if (kind === 'panic') {
+    toast(`出错了：${String(payload.message || '').slice(0, 160)}`);
+    console.error('[agenthub] panic 日志:', payload.log);
+  } else if (kind === 'remote:disabled') {
+    toast(`手机联动服务未启动（端口 ${payload.port} 可能被占用）：${payload.reason}`);
+  }
+};
+
 /* ------------------------------------------------------------------ */
 /* 启动                                                                */
 /* ------------------------------------------------------------------ */

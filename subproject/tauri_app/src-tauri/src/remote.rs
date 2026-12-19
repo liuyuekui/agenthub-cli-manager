@@ -10,6 +10,7 @@
 //!   POST /api/hook                Claude Code hook 事件
 //!   GET  /api/events              SSE
 
+use crate::lockutil::*;
 use crate::notify;
 use crate::sessions::SessionManager;
 use crate::store::Store;
@@ -75,7 +76,7 @@ fn summary(view: &Value) -> Value {
 impl RemoteCtx {
     fn sessions(&self) -> Vec<Value> {
         let views = {
-            let m = self.manager.lock().unwrap();
+            let m = lock_safe(&self.manager);
             m.list()
         };
         as_array(Some(&views)).iter().map(summary).collect()
@@ -164,7 +165,7 @@ impl RemoteCtx {
             if !k.is_empty() { k } else { jstr(body, "hook_event") }
         };
         let views = {
-            let m = self.manager.lock().unwrap();
+            let m = lock_safe(&self.manager);
             m.list()
         };
         let list = as_array(Some(&views));
@@ -265,14 +266,14 @@ impl RemoteCtx {
     pub async fn run_command(&self, raw: &str) -> Value {
         let cmd = raw.trim().to_string();
         {
-            let mut lc = self.last_command.lock().unwrap();
+            let mut lc = lock_safe(&self.last_command);
             *lc = cmd.clone();
         }
         if cmd.is_empty() {
             return json!({ "reply": "（空命令）" });
         }
         let views = {
-            let m = self.manager.lock().unwrap();
+            let m = lock_safe(&self.manager);
             m.list()
         };
         let sessions = as_array(Some(&views));
@@ -292,7 +293,7 @@ impl RemoteCtx {
             for s in &sessions {
                 let id = jstr(s, "id");
                 let tail_raw = {
-                    let m = self.manager.lock().unwrap();
+                    let m = lock_safe(&self.manager);
                     m.tail(&id, 3)
                 };
                 let collapsed = regex::Regex::new(r"\s+")
@@ -322,7 +323,7 @@ impl RemoteCtx {
             let Some(t) = &target else { return self.reply("（没有会话）".into()).await };
             let id = jstr(t, "id");
             {
-                let mut m = self.manager.lock().unwrap();
+                let mut m = lock_safe(&self.manager);
                 m.stop(&id);
             }
             return self
@@ -334,7 +335,7 @@ impl RemoteCtx {
         if let Some(captures) = regex::Regex::new(r"^新建\s+(.+)$").ok().and_then(|re| re.captures(&cmd).map(|c| c.get(1).unwrap().as_str().trim().to_string())) {
             let cwd = captures;
             let res = {
-                let mut m = self.manager.lock().unwrap();
+                let mut m = lock_safe(&self.manager);
                 m.start(&json!({ "cwd": cwd, "tool": "claude" }))
             };
             return match res {
@@ -361,7 +362,7 @@ impl RemoteCtx {
             let Some(t) = &target else { return self.reply("（没有会话）".into()).await };
             let id = jstr(t, "id");
             {
-                let mut m = self.manager.lock().unwrap();
+                let mut m = lock_safe(&self.manager);
                 m.write(&id, &format!("{}\r", n));
             }
             return self
@@ -376,7 +377,7 @@ impl RemoteCtx {
             let Some(t) = &target else { return self.reply("（没有会话）".into()).await };
             let id = jstr(t, "id");
             {
-                let mut m = self.manager.lock().unwrap();
+                let mut m = lock_safe(&self.manager);
                 m.write(&id, "y\r");
             }
             return self.reply(format!("已同意：{}", jstr(t, "name"))).await;
@@ -385,7 +386,7 @@ impl RemoteCtx {
             let Some(t) = &target else { return self.reply("（没有会话）".into()).await };
             let id = jstr(t, "id");
             {
-                let mut m = self.manager.lock().unwrap();
+                let mut m = lock_safe(&self.manager);
                 m.write(&id, "n\r");
             }
             return self.reply(format!("已拒绝：{}", jstr(t, "name"))).await;
@@ -394,7 +395,7 @@ impl RemoteCtx {
             let Some(t) = &target else { return self.reply("（没有会话）".into()).await };
             let id = jstr(t, "id");
             {
-                let mut m = self.manager.lock().unwrap();
+                let mut m = lock_safe(&self.manager);
                 m.write(&id, "\x03");
             }
             return self.reply(format!("已中断：{}", jstr(t, "name"))).await;
@@ -409,7 +410,7 @@ impl RemoteCtx {
         };
         let id = jstr(t, "id");
         {
-            let mut m = self.manager.lock().unwrap();
+            let mut m = lock_safe(&self.manager);
             m.write(&id, &format!("{}\r", text));
         }
         self.reply(format!("已发给 {}：{}", jstr(t, "name"), text))
@@ -442,7 +443,7 @@ async fn api_session_detail(
     Path(id): Path<String>,
 ) -> Json<Value> {
     let found = {
-        let m = ctx.manager.lock().unwrap();
+        let m = lock_safe(&ctx.manager);
         let views = m.list();
         let list = as_array(Some(&views));
         list.iter()
@@ -465,7 +466,7 @@ async fn api_session_input(
     let enter = body.get("enter").and_then(|v| v.as_bool()) != Some(false);
     let payload = if enter { format!("{}\r", text) } else { text };
     let ok = {
-        let mut m = ctx.manager.lock().unwrap();
+        let mut m = lock_safe(&ctx.manager);
         m.write(&id, &payload)
     };
     Json(json!({ "ok": ok, "error": if ok { "" } else { "会话不在了" } }))
@@ -476,7 +477,7 @@ async fn api_session_stop(
     Path(id): Path<String>,
 ) -> Json<Value> {
     let ok = {
-        let mut m = ctx.manager.lock().unwrap();
+        let mut m = lock_safe(&ctx.manager);
         m.stop(&id)
     };
     Json(json!({ "ok": ok }))
@@ -494,7 +495,7 @@ async fn api_sessions_start(
         "name": body.get("name").cloned().unwrap_or(Value::Null)
     });
     let res = {
-        let mut m = ctx.manager.lock().unwrap();
+        let mut m = lock_safe(&ctx.manager);
         m.start(&payload)
     };
     match res {
@@ -694,7 +695,7 @@ async fn ntfy_tick(ctx: &Arc<RemoteCtx>, url: &str, token: &str) {
             .map(|s| s.to_string())
             .filter(|s| !s.is_empty());
         {
-            let mut cursor = ctx.ntfy_cursor.lock().unwrap();
+            let mut cursor = lock_safe(&ctx.ntfy_cursor);
             if let (Some(ev_id), Some(cur)) = (&id, cursor.as_ref()) {
                 if ev_id <= cur {
                     continue;
