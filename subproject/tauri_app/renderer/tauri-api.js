@@ -1,4 +1,4 @@
-/* AgentHub Tauri bridge —— 暴露与 Electron preload.js 相同的 window.api 接口。
+/* AgentHub Tauri bridge —— 暴露 window.api 接口（与原 Electron 版 preload.js 完全一致）。
  * 渲染层代码（renderer/app/*.js）无需改动，只把 ipcRenderer.invoke 换成 Tauri invoke。 */
 (function () {
   'use strict';
@@ -141,4 +141,41 @@
       invoke('sessions_open_console', href);
     }
   });
+
+  // ---- 自定义标题栏：无边框窗口的拖动 / 双击最大化 / 最小化 / 最大化 / 关闭 ----
+  (function setupWindowControls() {
+    const winNs = T.window || {};
+    const win = typeof winNs.getCurrentWindow === 'function' ? winNs.getCurrentWindow() : null;
+    if (!win) return;
+    const bar = document.querySelector('.titlebar');
+    if (bar && typeof win.startDragging === 'function') {
+      bar.addEventListener('mousedown', (e) => {
+        if (e.button !== 0) return;
+        if (e.target && e.target.closest && e.target.closest('button, input, select, textarea, a, .actions, .win-controls')) return;
+        if (e.detail >= 2) {
+          Promise.resolve(win.toggleMaximize()).catch(() => {});
+          return;
+        }
+        Promise.resolve(win.startDragging()).catch(() => {});
+      });
+    }
+    const minBtn = document.getElementById('win-min');
+    const maxBtn = document.getElementById('win-max');
+    const closeBtn = document.getElementById('win-close');
+    if (minBtn) minBtn.addEventListener('click', () => Promise.resolve(win.minimize()).catch(() => {}));
+    if (maxBtn) maxBtn.addEventListener('click', () => Promise.resolve(win.toggleMaximize()).catch(() => {}));
+    if (closeBtn) closeBtn.addEventListener('click', () => Promise.resolve(win.close()).catch(() => {}));
+    const syncMax = () => {
+      try {
+        Promise.resolve(win.isMaximized()).then((max) => {
+          if (!maxBtn) return;
+          maxBtn.classList.toggle('maximized', !!max);
+          maxBtn.title = max ? '还原' : '最大化';
+          maxBtn.setAttribute('aria-label', max ? '还原' : '最大化');
+        }).catch(() => {});
+      } catch (_) { /* ignore */ }
+    };
+    window.addEventListener('resize', syncMax);
+    syncMax();
+  })();
 })();

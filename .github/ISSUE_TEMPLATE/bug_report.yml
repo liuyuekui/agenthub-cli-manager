@@ -42,5 +42,5 @@ body:
     id: logs
     attributes:
       label: 日志
-      description: 复现时 `%APPDATA%\AgentHub\agenthub.log` 或 `subproject/electron_app/output/electron.log` 的相关内容
+      description: 复现时终端窗口里 `[agenthub]` 开头的输出，或 `subproject/tauri_app/output/` 下的日志相关内容
       render: shell

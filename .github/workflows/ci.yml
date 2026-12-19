@@ -9,7 +9,7 @@ on:
 
 jobs:
   syntax:
-    name: 语法检查
+    name: 渲染层语法检查
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -18,10 +18,8 @@ jobs:
         with:
           node-version: '20'
 
-      - name: 检查所有 JS 文件的语法（CommonJS + ES Module）
-        run: |
-          node subproject/electron_app/output/check-syntax.mjs subproject/electron_app
-          node subproject/electron_app/output/check-syntax.mjs subproject/tauri_app/renderer
+      - name: 检查渲染层 JS 的语法（ES Module）
+        run: node subproject/tauri_app/output/check-syntax.mjs subproject/tauri_app/renderer
 
   rust:
     name: Rust 后端编译检查（Tauri）

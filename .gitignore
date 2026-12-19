@@ -5,7 +5,6 @@ yarn-error.log*
 pnpm-debug.log*
 
 # ---- 构建产物 ----
-subproject/electron_app/output/dist/
 subproject/tauri_app/src-tauri/target/
 subproject/tauri_app/src-tauri/gen/
 subproject/tauri_app/output/*.log
@@ -19,8 +18,6 @@ subproject/tauri_app/output/_test_*.png
 
 # ---- 运行时产物 ----
 *.log
-subproject/electron_app/output/electron.log
-subproject/electron_app/output/_test_*.png
 
 # ---- 本机私有配置（绝不入库）----
 .env
@@ -34,7 +31,6 @@ config.local.yaml
 # 由 root_project/gen_index.py 生成，属于本地工作区浏览器的东西，不进 GitHub
 **/index.html
 # 例外：应用真正的入口页要保留
-!subproject/electron_app/renderer/index.html
 !subproject/tauri_app/renderer/index.html
 
 # ---- 编辑器 / 系统 ----

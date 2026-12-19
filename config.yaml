@@ -2,14 +2,15 @@
 # 这里的任意键都会出现在项目卡片和「项目信息」弹窗中，
 # 字段显示哪些由 root_project/config.yaml 的 card.fields / info.fields 决定。
 
-description: AgentHub —— 多会话 AI CLI 管理器（Electron），把 Claude Code / Codex 并行跑在一个窗口里：独立伪终端、活动时间线、对话回溯、备注。中文输入法开箱即用。
+description: AgentHub —— 多会话 AI CLI 管理器（Tauri 2 + Rust），把 Claude Code / Codex 并行跑在一个窗口里：独立伪终端、活动时间线、对话回溯、备注。中文输入法开箱即用。
 tags:
-  - Electron
+  - Tauri
+  - Rust
   - 多会话
   - Claude Code
   - Codex
   - 终端
   - 效率工具
 
-version: 0.1.0
+version: 0.2.0
 author: Administrator

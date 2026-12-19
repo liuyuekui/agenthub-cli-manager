@@ -27,10 +27,14 @@ cmd manager 的源码在作者（lvjinya2026）机器上，本机只有编译好
 
 | 层 | 选择 | 理由 |
 |---|---|---|
-| 外壳 | Electron 45 | 和 Antigravity 同源，界面表现力强；跨平台 |
-| 终端 | xterm.js 5.5 + node-pty 1.1（ConPTY） | VS Code 同款终端渲染；node-pty 用 NAPI 预编译二进制，Electron 里免重编译 |
-| 前端 | 原生 ES Module + 手写 CSS | 不需要构建链，`npm start` 直接跑；改一行刷新就见效 |
-| 持久化 | 用户数据目录下的 `agenthub.json` | 设置 / 备注 / 常用目录 |
+| 外壳 | Tauri 2（WebView2） | 不带 Chromium：单文件 ~7 MB、常驻内存 ~32 MB、只 1 个进程；界面仍是标准 Web 技术 |
+| 后端 | Rust（tokio / portable-pty / calamine / axum / reqwest） | 并发与稳定性更好；没有 Node 运行时与原生模块 ABI 问题 |
+| 终端 | xterm.js 5.5 + portable-pty 0.9（ConPTY） | VS Code 同款终端渲染；PTY 直接编进二进制，分发干净 |
+| 前端 | 原生 ES Module + 手写 CSS | 不需要构建链，`npm run dev` 直接跑；改一行刷新就见效 |
+| 持久化 | 用户数据目录下的 `agenthub.json` | 设置 / 备注 / 常用目录（与原 Electron 版同一份文件） |
+
+> 原实现是 Electron 45 + JavaScript 主进程，保留在 `electron` 分支；
+> 界面、配置格式、行为完全一致，可随时切回对比。
 
 ### 2.1 npm 全局 CLI 的启动坑
 
@@ -42,12 +46,15 @@ C:\Users\<user>\AppData\Roaming\npm\claude.cmd    ← 真正能跑的
 ```
 
 `CreateProcess` 不能直接执行 `.cmd`（error 2），无扩展名那个又是非法 PE（error 193）。
-解决办法（`src/commands.js`）：
+解决办法（`src-tauri/src/commands.rs`）：
 
 1. `where <bin>` 拿到全部候选，**只挑 `.exe/.com/.cmd/.bat`**；
-2. 如果落在 `.cmd` 垫片上，就借道 `cmd.exe /d /c "<垫片路径> <参数>"`；
-   node-pty 在 Windows 上支持直接传**整行命令行**（`spawn(file, cmdlineString)`），
-   这样绕开了 cmd 那套「引号计数」的恶心解析规则。
+2. 如果落在 `.cmd` 垫片上，就写一个一次性的 `launch-<hash>.cmd` 包装脚本
+   （内容完全由我们控制），再由 `cmd.exe /d /c <脚本>` 拉起。
+
+> 为什么多这一步：portable-pty 会把每个参数按 CRT 规则重新加引号，
+> 直接传 `.cmd` 垫片的路径 + 参数会被 cmd.exe 二次解析搞坏。
+> 用包装脚本把整条命令行固定下来，就绕开了 cmd 那套「引号计数」的恶心解析规则。
 
 ---
 
@@ -302,14 +309,14 @@ codex 会报
 
 | 东西 | 位置 | 说明 |
 |---|---|---|
-| 图标源 | `subproject/electron_app/output/make-icon.py` | 用 PIL 画闭环控制框图（渐变圆角底 + 白色线条），输出多尺寸 ico |
-| 图标产物 | `subproject/electron_app/build/icon.ico` / `icon.png` | 打包（electron-builder `win.icon`）和运行时（`win.setIcon`）都用它 |
-| 桌面快捷方式 | `AgentHub.lnk` | 指向 `node_modules\electron\dist\electron.exe`，参数是应用目录，图标同上 |
+| 图标源 | `subproject/tauri_app/output/make-icon.py` | 用 PIL 画闭环控制框图（渐变圆角底 + 白色线条），输出多尺寸 ico |
+| 图标产物 | `subproject/tauri_app/src-tauri/icons/icon.ico` / `icon.png` | 打包（tauri `bundle.icon`）和运行时窗口图标都用它 |
+| 桌面快捷方式 | `AgentHub.lnk` | 指向 `src-tauri\target\release\agenthub.exe`，图标同上 |
 | 重新生成 | `output/make-shortcut.ps1` | `run.bat` 启动时若快捷方式不存在会自动调一次 |
 
-快捷方式直接跑 electron.exe（不经 npm），所以启动不闪黑框。
-配合单实例锁：应用已开着时再点图标，`second-instance` 事件会把窗口
-`restore + center + show + focus`，不会开第二个实例。
+快捷方式直接跑 release 产物（不经 cargo），所以启动不闪黑框。
+配合单实例（`tauri-plugin-single-instance`）：应用已开着时再点图标，
+回调会把窗口 `unminimize + show + set_focus`，不会开第二个实例。
 
 > PowerShell 5.1 读 `.ps1` 默认按 ANSI 解码，脚本文件必须存成 **UTF-8 带 BOM**，
 > 否则中文注释会让引号配对失败、报「字符串缺少终止符」。
@@ -327,12 +334,12 @@ codex 会报
 
 | 按键 | 行为 |
 |---|---|
-| `Ctrl+V` / `Ctrl+Shift+V` | 读剪贴板（主进程 Electron `clipboard` IPC）→ `term.paste(text)`，正确处理 bracketed paste |
+| `Ctrl+V` / `Ctrl+Shift+V` | 读剪贴板（主进程 arboard IPC）→ `term.paste(text)`，正确处理 bracketed paste |
 | `Ctrl+Shift+C` | 复制选区 |
 | `Ctrl+C` | 只在**有选区**时复制，否则照旧发给 CLI 当中断键 |
 | 右键 | 有选区复制，没选区粘贴（和 Windows Terminal 一致） |
 
-剪贴板走主进程 IPC 而不是 `navigator.clipboard`，避免 file:// 下的权限/上下文问题。
+剪贴板走主进程 IPC 而不是 `navigator.clipboard`，避免自定义协议（`tauri://`）下的权限/上下文问题。
 
 **粘贴卡顿。** 另一个原因是「自动重聚焦」太勤：
 每来一批终端输出就在 400ms 后检查光标，如果光标被 TUI 甩到屏幕最右就
@@ -424,14 +431,14 @@ chunk 就切一次大字符串（Claude Code 流式输出时 chunk 很密），�
 ## 6. 数据流
 
 ```
-主进程                                   渲染进程
-──────                                   ────────
+Rust 后端                                渲染进程
+────────                                ────────
 SessionManager                          TerminalManager
-  └ node-pty (ConPTY)  ──data──►  IPC   └ xterm.Terminal
+  └ portable-pty (ConPTY) ─data─►  Tauri 事件   └ xterm.Terminal
         ▲                              │
-        └──────write(data)──────IPC    │  onData
+        └──────write(data)─────invoke──│  onData
                                        ▼
-                                     主进程写回 pty
+                                     后端写回 pty
 ```
 
 * 会话元数据（名称、目录、模型、供应商、状态、备注）存在 `%APPDATA%\AgentHub\agenthub.json`。
@@ -445,18 +452,12 @@ SessionManager                          TerminalManager
 ## 7. 目录
 
 ```
-subproject/electron_app/
-├─ main.js            Electron 主进程：窗口、IPC、路由
-├─ preload.js         contextBridge 暴露的受限 API
-├─ src/
-│  ├─ sessions.js     会话管理（node-pty 生命周期）
-│  ├─ commands.js     命令行工具探测与命令拼装
-│  ├─ history.js      读取 Claude Code / Codex 的对话记录
-│  ├─ migrate.js      cmd manager 数据扫描与导入
-│  └─ store.js        设置 / 备注 / 目录 / 模型配置 / 模板持久化
-├─ renderer/
+subproject/tauri_app/
+├─ renderer/          前端（原生 ES Module，无构建链）
 │  ├─ index.html      外壳 + 开屏层
+│  ├─ tauri-api.js    window.api 桥（Tauri invoke / event）
 │  ├─ styles/theme.css  主题与全部动画
+│  ├─ vendor/         xterm.js + addon（自带，不依赖 npm）
 │  └─ app/
 │     ├─ main.js      状态与视图调度
 │     ├─ terminal.js  xterm.js 封装（含输入法状态监听）
@@ -465,16 +466,35 @@ subproject/electron_app/
 │     ├─ dialog.js    新建会话 / 设置 / 数据导入
 │     ├─ icons.js     控制主题的内联 SVG 图标
 │     └─ util.js      小工具
+├─ src-tauri/         Rust 后端
+│  ├─ src/
+│  │  ├─ main.rs     Tauri 入口 + 全部 IPC command + 手机服务生命周期
+│  │  ├─ store.rs    设置 / 备注 / 目录 / 模型配置 / 模板持久化
+│  │  ├─ sessions.rs 会话管理（portable-pty 生命周期）
+│  │  ├─ commands.rs 命令行工具探测与命令拼装
+│  │  ├─ history.rs  读取 Claude Code / Codex 的对话记录
+│  │  ├─ suppliers.rs  读 llm_supplier.xlsx
+│  │  ├─ migrate.rs  cmd manager 数据扫描与导入
+│  │  ├─ usage.rs    API Token 用量统计
+│  │  ├─ quota.rs    套餐余量查询
+│  │  ├─ notify.rs   Bark / ntfy / webhook 推送
+│  │  ├─ remote.rs   手机联动 HTTP 服务（axum + SSE）
+│  │  └─ util.rs     小工具
+│  ├─ icons/          应用图标
+│  └─ tauri.conf.json 窗口与打包配置
 ├─ input/             配置与素材
-└─ output/            运行日志、打包产物
+└─ output/            构建与测试脚本
 ```
+
+> 原 Electron 版（`main.js` + `src/*.js`）在 `electron` 分支里，结构一一对应。
 
 ---
 
 ## 8. 已知边界
 
 * 终端里的中文由 xterm.js 渲染，**依赖系统装了中文字体**；缺字体时会出现方框（不影响输入）。
-* `.cmd` 垫片通过 `cmd.exe /d /c` 启动，多一层 cmd 进程；对 TUI 程序无影响。
+* `.cmd` 垫片通过 `cmd.exe /d /c <包装脚本>` 启动，多一层 cmd 进程；对 TUI 程序无影响。
 * 会话在应用退出后不会自动恢复，下次手动「重启」即可（可以填会话 ID 续上之前的对话）。
+* 无边框窗口（`decorations: false`）的标题栏是自绘的，最小化/最大化/关闭按钮由前端提供。
 * 单实例锁：重复启动只会把已有窗口叫到前台，不会开第二个实例。
 

@@ -520,14 +520,22 @@ fn projects_remove(state: State<'_, AppState>, req: Value) -> Value {
 /* ================================================================== */
 
 fn main() {
-    tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+    let builder = tauri::Builder::default();
+
+    // 单实例：重复启动只聚焦已有窗口。
+    // AGENTHUB_ALLOW_MULTIPLE=1 可关掉它（自测时需要与正式实例并存）。
+    let builder = match std::env::var("AGENTHUB_ALLOW_MULTIPLE") {
+        Ok(v) if v == "1" || v.eq_ignore_ascii_case("true") => builder,
+        _ => builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             if let Some(win) = app.get_webview_window("main") {
                 let _ = win.unminimize();
                 let _ = win.show();
                 let _ = win.set_focus();
             }
-        }))
+        })),
+    };
+
+    builder
         .setup(|app| {
             let dir = data_dir();
             let _ = std::fs::create_dir_all(&dir);

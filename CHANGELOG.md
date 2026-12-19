@@ -4,16 +4,29 @@
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-## [未发布]
+## [0.2.0] - 2026-12-19
+
+**主实现换成 Tauri 2 + Rust**（原 Electron / JavaScript 主进程的实现保留在 `electron` 分支）。
+
+### 变更
+
+- **后端整体换成 Rust**（`subproject/tauri_app/src-tauri/src/`，12 个模块 5100+ 行）：
+  store / suppliers / migrate / commands / sessions / history / usage / quota / notify / remote，
+  分别用 portable-pty（ConPTY）、calamine（xlsx）、axum（手机联动 HTTP + SSE）、reqwest（HTTPS）实现；
+  渲染层（xterm.js + 原生 JS/CSS）原样复用，通过 `renderer/tauri-api.js` 提供与原 `preload.js`
+  完全一致的 `window.api`。数据目录不变（`%APPDATA%\AgentHub\`），旧配置直接接着用。
+- **窗口无边框化**：`decorations: false`，标题栏右侧自绘最小化 / 最大化 / 关闭按钮，
+  拖动与双击最大化走 `window.startDragging()` —— 不再出现系统标题栏那一行，整体更协调。
+- **体积从 ~880 MB 降到 7.3 MB**（单文件 exe），常驻内存从 ~500 MB 降到 ~32 MB，进程数从 4 降到 1。
+- 构建与脚本改为 Rust：`npm run build / dev / check / e2e`；`run.bat` 没编译过就自动编译再启动。
+- 桌面快捷方式 `AgentHub.lnk` 改指 `src-tauri\target\release\agenthub.exe`。
+- CI 增加 Windows 上的 `cargo check` 任务。
 
 ### 新增
 
-- **Tauri 2 + Rust 后端实现**（`subproject/tauri_app`）：Electron 主进程的 10 个模块
-  （store / suppliers / migrate / commands / sessions / history / usage / quota / notify / remote）
-  全部用 Rust 重写（portable-pty、calamine、axum、reqwest），渲染层（xterm.js + 原生 JS/CSS）原样复用，
-  通过 `renderer/tauri-api.js` 提供与 `preload.js` 完全一致的 `window.api`；
-  与 Electron 版共用 `%APPDATA%\AgentHub\` 数据目录。
-- 端到端自测脚本 `subproject/tauri_app/output/test-e2e.mjs`（WebView2 远程调试 + 手机控制台 HTTP 接口）。
+- 端到端自测脚本 `subproject/tauri_app/output/test-e2e.mjs` + `run-e2e.ps1`
+  （WebView2 远程调试 + 手机控制台 HTTP/SSE，34 项断言：PTY 往返、`.cmd` 垫片启动、
+  会话级 `--settings` 生成、配额 HTTPS、供应商增删等），debug 与 release 均全通过。
 
 ### 修复
 

@@ -1,26 +1,28 @@
-# AgentHub · Tauri（Rust 后端）版
+# AgentHub · 应用本体（Tauri 2 + Rust）
 
-`tauri_app` 是 AgentHub 的 **Tauri 2** 实现：原来的 Electron 主进程逻辑（`src/*.js`）全部用 **Rust** 重写，
-界面（`renderer/`：xterm.js + 原生 HTML/CSS/JS）原样保留，只把 `window.api` 换成 Tauri 的 `invoke` 桥
-（`renderer/tauri-api.js`，接口与 Electron 版 `preload.js` 完全一致）。
+AgentHub 现在只有**一套实现**：Tauri 2 外壳 + **Rust 后端**。
+渲染层是原生 ES Module + xterm.js，后端 12 个 Rust 模块负责会话、配置、供应商、用量、手机联动。
 
-数据目录仍然是 `%APPDATA%\AgentHub\`（`agenthub.json` / `sessions.json`），和 Electron 版**共用同一份配置**。
+（原 Electron / JavaScript 主进程的实现保留在 GitHub 的 `electron` 分支，界面与数据完全兼容，可随时切回。）
+
+数据目录是 `%APPDATA%\AgentHub\`（`agenthub.json` / `sessions.json`），与原 Electron 版**共用同一份配置**。
 
 ## 架构
 
 ```
-renderer/                       前端（复用 Electron 版，xterm.js 放 vendor/）
+renderer/                       前端（原生 ES Module，无构建链）
   index.html
-  tauri-api.js                  window.api 桥：Tauri invoke / event → 原有 preload 接口
+  tauri-api.js                  window.api 桥：Tauri invoke / event → 与原 preload.js 同样的接口
   app/*.js  styles/theme.css
+  vendor/                       xterm.js + addon（直接放进仓库，不依赖 npm）
 src-tauri/                      Rust 后端（Tauri 2）
   Cargo.toml  build.rs  tauri.conf.json  capabilities/default.json
   icons/icon.ico
   src/
     main.rs                     Tauri 入口 + 全部 IPC command + 手机服务生命周期
-    store.rs                    agenthub.json：设置/备注/项目/模板/固定启动项/供应商/用量账本
+    store.rs                    agenthub.json：设置/备注/工程目录/模板/固定启动项/供应商/用量账本
     suppliers.rs                calamine 读 llm_supplier.xlsx（模型供应商/智能体参数/定时脚本）
-    migrate.rs                  cmd manager 数据扫描（供应商/模板/项目/备注）
+    migrate.rs                  cmd manager 数据扫描（供应商/模板/工程目录/备注）
     commands.rs                 构建 CLI 命令、环境变量、--settings 文件、hooks、.cmd 垫片包装脚本
     sessions.rs                 portable-pty（ConPTY）会话管理：启动/原地恢复/换供应商重启/持久化
     history.rs                  读 Claude / Codex transcript（对话回溯、hasConversation）
@@ -38,7 +40,7 @@ src-tauri/                      Rust 后端（Tauri 2）
 ```powershell
 # 在 subproject/tauri_app/src-tauri 下
 cargo build --release
-# 产物：src-tauri/target/release/agenthub.exe
+# 产物：src-tauri/target/release/agenthub.exe （约 7 MB，单文件）
 ```
 
 用 MSYS2 的 Rust（未加入全局 PATH 时）：
@@ -48,9 +50,11 @@ $env:PATH = "D:\msys64\ucrt64\bin;$env:PATH"
 cargo build --release --manifest-path subproject/tauri_app/src-tauri/Cargo.toml
 ```
 
-## 和 Electron 版的对应关系
+根目录也有快捷脚本：`npm run build` / `npm run dev` / `npm run check` / `npm run e2e`。
 
-| Electron（`subproject/electron_app`） | Tauri（本目录） |
+## 和原 Electron 版的对应关系
+
+| Electron（`electron` 分支） | Tauri（本目录） |
 |---|---|
 | `main.js`（IPC / 窗口 / 单实例） | `src-tauri/src/main.rs`（Tauri command + single-instance 插件） |
 | `preload.js` | `renderer/tauri-api.js` |
@@ -70,5 +74,8 @@ cargo build --release --manifest-path subproject/tauri_app/src-tauri/Cargo.toml
 - Windows 上 npm 全局 CLI（`claude` / `codex`）是 `.cmd` 垫片，CreateProcess 不能直接执行；
   `commands.rs` 会写一个一次性的 `launch-<hash>.cmd` 包装脚本，再由 `cmd.exe /d /c <脚本>` 拉起，
   避免 portable-pty 的参数重引用把 `.cmd` 参数搞坏。
-- 手机联动 / 推送 / 供应商 / 用量 / 套餐余量 / cmd manager 导入等行为与 Electron 版一致。
-- 端到端自测脚本：`output/test-e2e.mjs`（通过 WebView2 远程调试 + 手机控制台 HTTP 接口验证）。
+- 窗口是**无边框**的（`decorations: false`），标题栏右侧自绘最小化/最大化/关闭按钮，
+  拖动与双击最大化走 `window.startDragging()`。
+- 手机联动 / 推送 / 供应商 / 用量 / 套餐余量 / cmd manager 导入等行为与原 Electron 版一致。
+- 端到端自测脚本：`output/test-e2e.mjs` + `output/run-e2e.ps1`
+  （通过 WebView2 远程调试 + 手机控制台 HTTP 接口验证，34 项断言）。

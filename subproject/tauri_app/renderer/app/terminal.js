@@ -115,7 +115,7 @@ export class TerminalManager {
     term.onData((data) => this.handlers.onData(id, data));
 
     // 粘贴 / 复制：xterm 默认把 Ctrl+V 当控制字符 ^V 发给 CLI（浏览器原生粘贴被它
-    // preventDefault 掉了），所以这里自己接管，走 Electron 剪贴板。
+    // preventDefault 掉了），所以这里自己接管，走系统剪贴板。
     const api = window.api;
     const pasteInto = async () => {
       let text = '';

@@ -1,21 +1,18 @@
 {
   "name": "agenthub",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
-  "description": "AgentHub —— 多会话 AI CLI 管理器（Electron 版 + Tauri 2/Rust 版），把 Claude Code / Codex 并行跑在一个窗口里",
+  "description": "AgentHub —— 多会话 AI CLI 管理器（Tauri 2 + Rust），把 Claude Code / Codex 并行跑在一个窗口里",
   "license": "MIT",
   "repository": {
     "type": "git",
     "url": "https://github.com/liuyuekui/agenthub.git"
   },
   "scripts": {
-    "setup": "npm --prefix subproject/electron_app install",
-    "start": "npm --prefix subproject/electron_app start",
-    "dist": "npm --prefix subproject/electron_app run dist",
-    "check": "node subproject/electron_app/output/check-syntax.mjs subproject/electron_app && node subproject/electron_app/output/check-syntax.mjs subproject/tauri_app/renderer",
-    "tauri:check": "cargo check --manifest-path subproject/tauri_app/src-tauri/Cargo.toml",
-    "tauri:build": "cargo build --release --manifest-path subproject/tauri_app/src-tauri/Cargo.toml",
-    "tauri:e2e": "powershell -ExecutionPolicy Bypass -File subproject/tauri_app/output/run-e2e.ps1"
+    "build": "cargo build --release --manifest-path subproject/tauri_app/src-tauri/Cargo.toml",
+    "dev": "cargo run --manifest-path subproject/tauri_app/src-tauri/Cargo.toml",
+    "check": "node subproject/tauri_app/output/check-syntax.mjs subproject/tauri_app/renderer && cargo check --manifest-path subproject/tauri_app/src-tauri/Cargo.toml",
+    "e2e": "powershell -ExecutionPolicy Bypass -File subproject/tauri_app/output/run-e2e.ps1"
   },
   "engines": {
     "node": ">=18"

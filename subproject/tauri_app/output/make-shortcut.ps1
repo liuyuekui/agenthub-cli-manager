@@ -2,24 +2,24 @@
 # 用法：powershell -ExecutionPolicy Bypass -File make-shortcut.ps1
 $ErrorActionPreference = 'Stop'
 
-$app    = Split-Path -Parent $PSScriptRoot          # .../subproject/electron_app
-$exe    = Join-Path $app 'node_modules\electron\dist\electron.exe'
-$ico    = Join-Path $app 'build\icon.ico'
+$app    = Split-Path -Parent $PSScriptRoot          # .../subproject/tauri_app
+$exe    = Join-Path $app 'src-tauri\target\release\agenthub.exe'
+$ico    = Join-Path $app 'src-tauri\icons\icon.ico'
 $desktop = [Environment]::GetFolderPath('Desktop')
 $lnk    = Join-Path $desktop 'AgentHub.lnk'
 
 if (-not (Test-Path $exe)) {
-    Write-Host "[AgentHub] 找不到 Electron 运行时：$exe" -ForegroundColor Red
-    Write-Host "请先在 $app 下执行 npm install" -ForegroundColor Yellow
+    Write-Host "[AgentHub] 还没编译出可执行文件：$exe" -ForegroundColor Yellow
+    Write-Host "请先在 $app\src-tauri 下执行：cargo build --release" -ForegroundColor Yellow
     exit 1
 }
 
 $sh = New-Object -ComObject WScript.Shell
 $s  = $sh.CreateShortcut($lnk)
 $s.TargetPath       = $exe
-$s.Arguments        = '"' + $app + '"'
-$s.WorkingDirectory = $app
-$s.Description      = 'AgentHub · 多会话 AI CLI 管理器'
+$s.Arguments        = ''
+$s.WorkingDirectory = Split-Path -Parent $exe
+$s.Description      = 'AgentHub · 多会话 AI CLI 管理器（Tauri / Rust）'
 $s.WindowStyle      = 1
 if (Test-Path $ico) { $s.IconLocation = "$ico,0" }
 $s.Save()

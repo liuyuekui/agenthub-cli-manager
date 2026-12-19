@@ -1,4 +1,4 @@
-# Launch the Tauri build in an isolated test profile (temp APPDATA) and run test-e2e.mjs.
+﻿# Launch the Tauri build in an isolated test profile (temp APPDATA) and run test-e2e.mjs.
 # Usage: powershell -ExecutionPolicy Bypass -File subproject\tauri_app\output\run-e2e.ps1
 param(
   [int]$CdpPort = 9333,
@@ -41,7 +41,13 @@ if (Test-Path $srcCfg) {
 }
 
 $env:APPDATA = $testRoot
+# WebView2 的浏览器进程按 user-data-dir 复用：两个实例共用同一个目录时，
+# 后启动的那个拿不到 CDP 端口。给测试实例单独一个目录。
+$env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $testRoot 'webview'
+New-Item -ItemType Directory $env:WEBVIEW2_USER_DATA_FOLDER -Force | Out-Null
 $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$CdpPort"
+# 自测实例要与正式实例并存（单实例插件靠命名 mutex 拦重复启动）
+$env:AGENTHUB_ALLOW_MULTIPLE = '1'
 $env:API_PORT = "$ApiPort"
 $env:CDP_PORT = "$CdpPort"
 $env:TEST_DIR = $workDir

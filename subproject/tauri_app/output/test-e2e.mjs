@@ -5,10 +5,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createRequire } from 'node:module';
-
-const require = createRequire(import.meta.url);
-const CDP = require('../../electron_app/node_modules/chrome-remote-interface');
 
 const CDP_PORT = Number(process.env.CDP_PORT || 9333);
 const API_PORT = Number(process.env.API_PORT || 8788);
@@ -55,20 +51,55 @@ try {
   check('手机控制台页面 GET /', false, e.message);
 }
 
-// 2. CDP 连接 WebView2
+// 2. CDP 连接 WebView2（零依赖：直接用内置 WebSocket 说 DevTools 协议）
 let client = null;
 let ev = null;
-try {
-  const targets = await CDP.List({ port: CDP_PORT });
+
+/** 极简 CDP 客户端：WebSocket + JSON-RPC */
+async function cdpConnect(port) {
+  const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
   const page = targets.find((t) => t.type === 'page') || targets[0];
-  check('找到 WebView2 调试目标', !!page, page && page.url);
-  if (page) {
-    client = await CDP({ port: CDP_PORT, target: page });
-    const { Runtime, Page } = client;
-    await Runtime.enable();
-    await Page.enable().catch(() => {});
+  if (!page) throw new Error('没有可用的调试目标');
+  const ws = new WebSocket(page.webSocketDebuggerUrl);
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('CDP 连接超时')), 10000);
+    ws.onopen = () => { clearTimeout(timer); resolve(); };
+    ws.onerror = (e) => { clearTimeout(timer); reject(new Error('CDP 连接失败: ' + e.message)); };
+  });
+  let seq = 0;
+  const pending = new Map();
+  ws.onmessage = (msg) => {
+    const data = JSON.parse(msg.data);
+    if (data.id && pending.has(data.id)) {
+      const { resolve, reject } = pending.get(data.id);
+      pending.delete(data.id);
+      if (data.error) reject(new Error(JSON.stringify(data.error)));
+      else resolve(data.result);
+    }
+  };
+  const send = (method, params = {}) => new Promise((resolve, reject) => {
+    const id = ++seq;
+    pending.set(id, { resolve, reject });
+    ws.send(JSON.stringify({ id, method, params }));
+  });
+  await send('Runtime.enable');
+  await send('Page.enable').catch(() => {});
+  return {
+    page,
+    send,
+    close: () => { try { ws.close(); } catch { /* ignore */ } },
+  };
+}
+
+try {
+  client = await cdpConnect(CDP_PORT);
+  {
+    const page = client.page;
+    check('找到 WebView2 调试目标', !!page, page && page.url);
+    if (page) {
+      const send = client.send;
     ev = async (expression) => {
-      const r = await Runtime.evaluate({ expression, awaitPromise: true, returnByValue: true });
+      const r = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
       if (r.exceptionDetails) {
         throw new Error('JS exception: ' + JSON.stringify(r.exceptionDetails.exception?.description || r.exceptionDetails.text));
       }
@@ -82,6 +113,24 @@ try {
       JSON.stringify(info && { version: info.version, claude: info.tools?.claude?.path }));
     const ui = await ev('({ title: document.title, brand: (document.querySelector(".brand") || {}).textContent || "", hasXterm: typeof window.Terminal !== "undefined" })');
     check('界面已渲染（标题 / xterm.js）', ui.title === 'AgentHub' && ui.hasXterm, JSON.stringify(ui));
+
+    // 无边框窗口 + 自定义标题栏按钮
+    const wc = await ev('({ controls: !!document.querySelector(".win-controls"), buttons: [...document.querySelectorAll(".win-btn")].map(b => b.id), dragApi: typeof window.__TAURI__.window.getCurrentWindow().startDragging === "function" })');
+    check('自定义标题栏窗口按钮（最小化/最大化/关闭）', !!(wc.controls && wc.buttons.length === 3 && wc.dragApi), JSON.stringify(wc));
+    const maxRes = await ev(`(async () => {
+      const w = window.__TAURI__.window.getCurrentWindow();
+      document.getElementById('win-max').click();
+      await new Promise(r => setTimeout(r, 600));
+      const afterMax = await w.isMaximized();
+      const cls1 = document.getElementById('win-max').classList.contains('maximized');
+      document.getElementById('win-max').click();
+      await new Promise(r => setTimeout(r, 600));
+      const afterRestore = await w.isMaximized();
+      const cls2 = document.getElementById('win-max').classList.contains('maximized');
+      return { afterMax, afterRestore, cls1, cls2 };
+    })()`);
+    check('最大化 / 还原按钮生效且图标状态同步', !!(maxRes && maxRes.afterMax === true && maxRes.afterRestore === false && maxRes.cls1 === true && maxRes.cls2 === false),
+      JSON.stringify(maxRes));
 
     // 4. 事件监听
     await ev('window.__tauriEvents = []; window.api.sessions.onEvent(e => window.__tauriEvents.push(e && e.type)); "ok"');
@@ -210,7 +259,7 @@ try {
       // 会话运行中的终端界面截图（此时开屏动画已结束）
       try {
         await sleep(300);
-        const shot = await Page.captureScreenshot({ format: 'png' });
+        const shot = await send('Page.captureScreenshot', { format: 'png' });
         fs.writeFileSync(path.join(__dirname, '_test_tauri_terminal.png'), Buffer.from(shot.data, 'base64'));
       } catch { /* 截图失败不影响功能测试 */ }
 
@@ -269,18 +318,19 @@ try {
 
     // 9. 截图
     try {
-      const shot = await Page.captureScreenshot({ format: 'png' });
+      const shot = await send('Page.captureScreenshot', { format: 'png' });
       const outPng = path.join(__dirname, '_test_tauri.png');
       fs.writeFileSync(outPng, Buffer.from(shot.data, 'base64'));
       check('界面截图', fs.statSync(outPng).size > 1000, outPng);
     } catch (e) {
       check('界面截图', false, e.message);
     }
+    }
   }
 } catch (err) {
   check('CDP 测试流程', false, err.message);
 } finally {
-  if (client) await client.close().catch(() => {});
+  if (client) client.close();
 }
 
 const failed = results.filter((r) => !r.ok);

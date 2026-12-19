@@ -13,7 +13,8 @@
 
 <!-- 怎么确认它能正常工作；UI 改动请附截图 -->
 
-- [ ] `node subproject/electron_app/output/check-syntax.mjs subproject/electron_app` 通过
+- [ ] `npm run check`（渲染层语法 + `cargo check`）通过
+- [ ] `npm run e2e` 通过
 - [ ] 手动验证：<!-- 步骤 -->
 
 ## 注意事项

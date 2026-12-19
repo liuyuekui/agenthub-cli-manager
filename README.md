@@ -1,8 +1,7 @@
 # AgentHub
 
-[![Electron](https://img.shields.io/badge/Electron-45-47848F?style=flat-square&logo=electron)](https://www.electronjs.org/)
 [![Tauri](https://img.shields.io/badge/Tauri-2-24C8DB?style=flat-square&logo=tauri)](https://tauri.app/)
-[![Rust](https://img.shields.io/badge/Rust-backend-DEA584?style=flat-square&logo=rust)](https://www.rust-lang.org/)
+[![Rust](https://img.shields.io/badge/Rust-1.100-DEA584?style=flat-square&logo=rust)](https://www.rust-lang.org/)
 [![xterm.js](https://img.shields.io/badge/xterm.js-5.5-000000?style=flat-square)](https://xtermjs.org/)
 [![Node](https://img.shields.io/badge/node-%3E%3D18-5FA04E?style=flat-square&logo=node.js)](https://nodejs.org/)
 [![License](https://img.shields.io/badge/license-MIT-yellow.svg)](LICENSE)
@@ -17,7 +16,7 @@
 
 | 终端会话 | 活动时间线 | 模型供应商 | 手机控制台 |
 |:---:|:---:|:---:|:---:|
-| ![终端](subproject/electron_app/output/screenshots/01-终端会话.png) | ![时间线](subproject/electron_app/output/screenshots/05-活动时间线.png) | ![供应商](subproject/electron_app/output/screenshots/09-模型供应商.png) | ![手机](subproject/electron_app/output/screenshots/19-手机控制台.png) |
+| ![终端](subproject/tauri_app/output/screenshots/01-终端会话.png) | ![时间线](subproject/tauri_app/output/screenshots/05-活动时间线.png) | ![供应商](subproject/tauri_app/output/screenshots/09-模型供应商.png) | ![手机](subproject/tauri_app/output/screenshots/19-手机控制台.png) |
 
 ---
 
@@ -26,48 +25,32 @@
 ```bash
 git clone https://github.com/liuyuekui/agenthub.git
 cd agenthub
-npm run setup      # 安装依赖（应用本体在 subproject/electron_app）
-npm start
+npm run build      # cargo build --release（应用本体在 subproject/tauri_app）
 ```
+Windows 也可以直接双击根目录的 `run.bat`：没编译过就自动编译，然后启动。
 
-Windows 也可以直接双击根目录的 `run.bat`（首次会自动装依赖，
-Electron 运行时拉不下来时会自动从镜像站下载）。
-
-> **Node 版本**：应用本身 Node 18+ 就能跑；但 Electron 45 的安装脚本要求 Node ≥ 22，
-> 版本太低时 `npm install` 会拉不到运行时 —— `run.bat` 会走「手动下载」这条路。
-> 真要手动装的话：把 `electron-v45.6.1-win32-x64.zip` 解压到
-> `subproject/electron_app/node_modules/electron/dist/`，
-> 再把 `node_modules/electron/path.txt` 写成 `electron.exe`（**末尾不要留换行**）。
-
-### 另一套实现：Tauri 2 + Rust 后端
-
-`subproject/tauri_app` 是同一套界面的 **Tauri 2** 实现：Electron 主进程逻辑（`src/*.js`）全部用 Rust 重写
-（`subproject/tauri_app/src-tauri/src/*.rs`），渲染层（xterm.js + 原生 HTML/CSS/JS）原样复用，
-只把 `preload.js` 换成 `renderer/tauri-api.js`（Tauri invoke 桥，接口完全一致）。
-两套实现共用同一个 `%APPDATA%\AgentHub\` 数据目录（`agenthub.json` / `sessions.json`）。
-
-```powershell
-cargo build --release --manifest-path subproject/tauri_app/src-tauri/Cargo.toml
-# 产物：subproject/tauri_app/src-tauri/target/release/agenthub.exe
-```
-
-详细架构、Electron ↔ Tauri 模块对应表与自测脚本见 [subproject/tauri_app/README.md](subproject/tauri_app/README.md)。
+> **环境要求**：Rust 工具链（[rustup.rs](https://rustup.rs)）+ WebView2 Runtime
+> （Windows 11 自带；Windows 10 需另装 Edge WebView2）。
+> 产物：`subproject/tauri_app/src-tauri/target/release/agenthub.exe`（约 7 MB，单文件）。
+>
+> **历史版本**：原 Electron（JavaScript 主进程）实现保留在 [`electron` 分支](https://github.com/liuyuekui/agenthub-cli-manager/tree/electron)，
+> 界面与数据完全兼容，可随时切回。
 
 ### 固定到任务栏，点图标直接启动
 
-桌面上会自动生成 `AgentHub.lnk`（指向 `node_modules\electron\dist\electron.exe` + 应用目录，
+桌面上会自动生成 `AgentHub.lnk`（指向 `subproject/tauri_app/src-tauri/target/release/agenthub.exe`，
 图标是应用自己的闭环标记）。**把它拖到任务栏固定，之后点图标就能直接启动**：
 
-- 启动时不闪黑框（直接跑 electron.exe，不经过 npm）
+- 启动时不闪黑框（直接跑 release 产物，不经过 cargo）
 - 应用没开时 → 正常启动
 - 应用已经开着 → **只把窗口叫到前台**（单实例锁，不会开第二个）
 
-图标由 `subproject/electron_app/output/make-icon.py` 生成（闭环控制框图），
-产物在 `subproject/electron_app/build/icon.ico`；打包时 electron-builder 会自动用它。
+图标由 `subproject/tauri_app/output/make-icon.py` 生成（闭环控制框图），
+产物在 `subproject/tauri_app/src-tauri/icons/icon.ico`。
 快捷方式丢了可以重新生成：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File subproject\electron_app\output\make-shortcut.ps1
+powershell -ExecutionPolicy Bypass -File subproject\tauri_app\output\make-shortcut.ps1
 ```
 
 ---
@@ -122,7 +105,7 @@ powershell -ExecutionPolicy Bypass -File subproject\electron_app\output\make-sho
 
 ## 终端粘贴与会话恢复
 
-- **粘贴**：`Ctrl+V`（或 `Ctrl+Shift+V`、鼠标右键）都直接进终端 —— xterm 默认会把 Ctrl+V 当 `^V` 发给 CLI，现在由应用接管，走 Electron 剪贴板；大段粘贴会提示「已粘贴 N 个字符（N 行）」。
+- **粘贴**：`Ctrl+V`（或 `Ctrl+Shift+V`、鼠标右键）都直接进终端 —— xterm 默认会把 Ctrl+V 当 `^V` 发给 CLI，现在由应用接管，走系统剪贴板；大段粘贴会提示「已粘贴 N 个字符（N 行）」。
   Claude Code 自己会把多行粘贴折叠成 `[Pasted text #1 +N lines]`，这是它的设计，内容其实是粘上了。
 - **退出后再打开**：上次开过的会话（含最近的终端输出、备注、完整对话记录）会从
   `%APPDATA%\AgentHub\sessions.json` 恢复成「已退出」状态，**不会**自动起进程；
@@ -188,7 +171,6 @@ token 用量页右上角可以切换供应商、点「刷新」重新查询。
 ---
 
 ## 目录结构
-
 ```
 agenthub/
 ├─ .github/                   GitHub 模板：CI、Issue 表单、PR 模板
@@ -196,49 +178,34 @@ agenthub/
 │  ├─ design.md               设计说明（架构、每个坑是怎么填的）
 │  └─ mobile.md               iPhone 联动方案
 ├─ subproject/
-│  ├─ electron_app/           ← Electron 版（JavaScript 主进程 + 原生前端）
-│  │  ├─ main.js              主进程：窗口、IPC、事件转发
-│  │  ├─ preload.js           受限 API（contextBridge）
-│  │  ├─ src/                 会话管理 / 命令拼装 / 对话历史 / 持久化（CommonJS）
-│  │  ├─ renderer/            界面（原生 ES Module + 手写 CSS）
-│  │  ├─ build/               应用图标
-│  │  ├─ input/               配置与素材（默认值、快捷键说明）
-│  │  └─ output/              构建脚本、测试脚本、截图、打包产物
-│  └─ tauri_app/              ← Tauri 2 版（Rust 后端，界面复用）
-│     ├─ renderer/            前端（复用 Electron 版 + tauri-api.js 桥 + xterm.js）
-│     ├─ src-tauri/           Rust 后端（main/store/sessions/commands/remote/…）
-│     ├─ input/               说明
-│     └─ output/              端到端自测脚本 run-e2e.ps1 / test-e2e.mjs
-├─ package.json               根目录快捷脚本（setup / start / dist / check / tauri:*）
-├─ run.bat                    Windows 一键启动
+│  └─ tauri_app/              ← 应用本体（Tauri 2 + Rust）
+│     ├─ renderer/            界面（原生 ES Module + 手写 CSS + xterm.js）
+│     │  ├─ tauri-api.js      window.api 桥：Tauri invoke / event
+│     │  └─ vendor/           xterm.js（自带，不依赖 npm）
+│     ├─ src-tauri/           Rust 后端
+│     │  ├─ src/              store / sessions / commands / suppliers / history / usage / quota / notify / remote
+│     │  ├─ icons/            应用图标
+│     │  └─ tauri.conf.json   窗口与打包配置
+│     ├─ input/               配置与素材（默认值、快捷键说明）
+│     └─ output/              构建与测试脚本（端到端自测、图标、快捷方式）
+├─ package.json               根目录快捷脚本（build / dev / check / e2e）
+├─ run.bat                    Windows 一键启动（没有 cargo 会提示）
 ├─ config.yaml                项目元信息
 ├─ CHANGELOG.md
 ├─ CONTRIBUTING.md
 └─ LICENSE
 ```
-
 `docs/index.html`、`src/index.html` 这类目录索引页是本地工作区浏览器自动生成的，
 不入库（见 `.gitignore`）。
-
 ---
-
 ## 开发
-
 ```bash
-npm run check     # 语法检查（Electron 版 + Tauri 版渲染层）
-npm run dist      # 打包（electron-builder → subproject/electron_app/output/dist）
-
-# Tauri（Rust 后端）版
-cargo check --manifest-path subproject/tauri_app/src-tauri/Cargo.toml
-cargo build --release --manifest-path subproject/tauri_app/src-tauri/Cargo.toml
-powershell -ExecutionPolicy Bypass -File subproject\tauri_app\output\run-e2e.ps1   # 端到端自测
+npm run check     # 渲染层 JS 语法检查 + cargo check
+npm run build     # cargo build --release
+npm run e2e       # 端到端自测（起临时实例，34 项断言）
 ```
-
-主进程是 CommonJS，渲染进程是 ES Module —— 别混着写。
-更细的约定见 [CONTRIBUTING.md](CONTRIBUTING.md)。
-
----
-
+后端是 Rust（tokio + portable-pty + calamine + axum + reqwest），前端是原生 ES Module ——
+别混着写。更细的约定见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 ## 快捷键
 
 `Ctrl+N` 新建会话 · `Ctrl+,` 设置 · `Esc` 关闭弹窗。
