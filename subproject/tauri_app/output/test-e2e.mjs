@@ -1,0 +1,288 @@
+// AgentHub Tauri 版端到端自测：
+//   1) 通过 WebView2 远程调试（CDP）调用 window.api（Tauri IPC）
+//   2) 通过手机控制台 HTTP 接口验证 PTY / 输入 / 命令 / hook
+// 运行前先启动应用（见 output/run-e2e.ps1），测试用临时 APPDATA，不动真实配置。
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+const CDP = require('../../electron_app/node_modules/chrome-remote-interface');
+
+const CDP_PORT = Number(process.env.CDP_PORT || 9333);
+const API_PORT = Number(process.env.API_PORT || 8788);
+const TEST_DIR = process.env.TEST_DIR || process.cwd();
+const BASE = `http://127.0.0.1:${API_PORT}`;
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+const results = [];
+function check(name, cond, detail = '') {
+  results.push({ name, ok: !!cond });
+  console.log(`${cond ? 'PASS' : 'FAIL'}  ${name}${detail ? '  — ' + detail : ''}`);
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function httpJson(p, opts) {
+  const res = await fetch(BASE + p, opts);
+  return res.json();
+}
+
+async function waitFor(fn, timeoutMs = 8000, step = 150) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < timeoutMs) {
+    try {
+      const v = await fn();
+      if (v) return v;
+    } catch { /* retry */ }
+    await sleep(step);
+  }
+  return null;
+}
+
+// 1. 手机服务 HTTP 就绪
+const ready = await waitFor(async () => {
+  const r = await httpJson('/api/sessions');
+  return r && r.ok;
+}, 15000);
+check('手机服务 HTTP 就绪', !!ready);
+try {
+  const panelRes = await fetch(BASE + '/');
+  const panelText = await panelRes.text();
+  check('手机控制台页面 GET /', panelRes.ok && panelText.includes('AgentHub') && panelText.includes('/api/events') && panelText.includes('<script>'),
+    `${panelText.length} bytes`);
+} catch (e) {
+  check('手机控制台页面 GET /', false, e.message);
+}
+
+// 2. CDP 连接 WebView2
+let client = null;
+let ev = null;
+try {
+  const targets = await CDP.List({ port: CDP_PORT });
+  const page = targets.find((t) => t.type === 'page') || targets[0];
+  check('找到 WebView2 调试目标', !!page, page && page.url);
+  if (page) {
+    client = await CDP({ port: CDP_PORT, target: page });
+    const { Runtime, Page } = client;
+    await Runtime.enable();
+    await Page.enable().catch(() => {});
+    ev = async (expression) => {
+      const r = await Runtime.evaluate({ expression, awaitPromise: true, returnByValue: true });
+      if (r.exceptionDetails) {
+        throw new Error('JS exception: ' + JSON.stringify(r.exceptionDetails.exception?.description || r.exceptionDetails.text));
+      }
+      return r.result && r.result.value;
+    };
+
+    // 3. window.api / 界面
+    check('window.api 存在（tauri-api.js 桥）', await ev('typeof window.api === "object" && typeof window.api.sessions.start === "function"'));
+    const info = await ev('window.api.info()');
+    check('app_info：工具检测', !!(info && info.tools && info.tools.claude && info.tools.cmd),
+      JSON.stringify(info && { version: info.version, claude: info.tools?.claude?.path }));
+    const ui = await ev('({ title: document.title, brand: (document.querySelector(".brand") || {}).textContent || "", hasXterm: typeof window.Terminal !== "undefined" })');
+    check('界面已渲染（标题 / xterm.js）', ui.title === 'AgentHub' && ui.hasXterm, JSON.stringify(ui));
+
+    // 4. 事件监听
+    await ev('window.__tauriEvents = []; window.api.sessions.onEvent(e => window.__tauriEvents.push(e && e.type)); "ok"');
+
+    // 5. 启动 cmd 会话（PTY）
+    const started = await ev(`window.api.sessions.start({ cwd: ${JSON.stringify(TEST_DIR)}, tool: 'cmd', cols: 100, rows: 30 })`);
+    check('sessions.start 启动 cmd 会话（PTY）', !!(started && started.id && started.status === 'running' && started.pid),
+      JSON.stringify({ id: started?.id, pid: started?.pid, status: started?.status }));
+    const sid = started && started.id;
+    if (sid) {
+      const out1 = await waitFor(async () => {
+        const s = await ev(`window.api.sessions.snapshot(${JSON.stringify(sid)})`);
+        return s && s.length > 0 ? s : null;
+      }, 8000);
+      check('PTY 有输出（命令窗口启动）', !!out1, out1 ? out1.slice(0, 60).replace(/\s+/g, ' ') : '');
+
+      await ev(`window.api.sessions.write(${JSON.stringify(sid)}, "echo hello_agenthub_tauri\\r")`);
+      const out2 = await waitFor(async () => {
+        const s = await ev(`window.api.sessions.snapshot(${JSON.stringify(sid)})`);
+        return s && s.includes('hello_agenthub_tauri') ? s : null;
+      }, 8000);
+      check('PTY 写入 / 回显往返（echo）', !!out2);
+
+      await ev(`window.api.sessions.note(${JSON.stringify(sid)}, "测试备注", ${JSON.stringify(TEST_DIR)})`);
+      const list = await ev('window.api.sessions.list()');
+      const sv = list.find((x) => x.id === sid);
+      check('sessions.list 带备注 / 状态', !!(sv && sv.note === '测试备注' && sv.status === 'running'),
+        JSON.stringify({ note: sv?.note, status: sv?.status }));
+      check('sessions.resize', await ev(`window.api.sessions.resize(${JSON.stringify(sid)}, 120, 40)`));
+
+      const evs = await ev('window.__tauriEvents');
+      check('会话事件推送（session:event）', Array.isArray(evs) && evs.includes('update') && evs.includes('data'),
+        JSON.stringify(evs && [...new Set(evs)]));
+
+      // 6. 手机 HTTP 接口
+      const viaHttp = await httpJson(`/api/sessions/${sid}`);
+      check('手机接口 GET /api/sessions/:id（含输出）', !!(viaHttp.ok && viaHttp.session && viaHttp.session.id === sid && viaHttp.output.length > 0),
+        'out=' + String(viaHttp.output || '').slice(0, 40).replace(/\s+/g, ' '));
+
+      const inp = await httpJson(`/api/sessions/${sid}/input`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ text: 'echo from_http_tauri' }),
+      });
+      const out3 = await waitFor(async () => {
+        const s = await ev(`window.api.sessions.snapshot(${JSON.stringify(sid)})`);
+        return s && s.includes('from_http_tauri') ? s : null;
+      }, 8000);
+      check('手机接口 POST input 写入终端', !!(inp.ok && out3));
+
+      const cmdReply = await httpJson('/api/command', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ cmd: '状态' }),
+      });
+      check('手机接口 POST /api/command（状态）', !!(cmdReply.ok && typeof cmdReply.reply === 'string' && cmdReply.reply.includes(sv.name)),
+        String(cmdReply.reply || '').slice(0, 80));
+
+      const hookRes = await httpJson('/api/hook', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ hook_event_name: 'Stop', session_id: sv.cliSessionId, last_assistant_message: 'done' }),
+      });
+      check('手机接口 POST /api/hook（Stop）', !!(hookRes.ok && hookRes.kind === 'Stop' && hookRes.title === '对话完成'), JSON.stringify(hookRes));
+
+      // SSE 广播
+      const sseText = await (async () => {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 3000);
+        try {
+          const res = await fetch(BASE + '/api/events', { signal: ctrl.signal });
+          const reader = res.body.getReader();
+          let text = '';
+          const kick = httpJson('/api/command', {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ cmd: '状态' }),
+          });
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            text += Buffer.from(value || []).toString('utf8');
+            if (text.includes('event: reply')) break;
+          }
+          await kick;
+          return text;
+        } catch (e) {
+          return 'ERR ' + e.message;
+        } finally {
+          clearTimeout(timer);
+          ctrl.abort();
+        }
+      })();
+      check('SSE GET /api/events 收到广播', sseText.includes('event: reply'), sseText.replace(/\s+/g, ' ').slice(0, 90));
+
+      // 7. store / 其它 API
+      const sup = await ev('window.api.suppliers.list()');
+      check('suppliers.list（沿用已有 agenthub.json）', Array.isArray(sup) && sup.length >= 1, 'count=' + (sup && sup.length));
+      const settings = await ev('window.api.settings.get()');
+      check('settings.get', !!(settings && typeof settings === 'object' && settings.mobile), 'activeSupplierId=' + settings?.activeSupplierId);
+      const quotaRes = await ev("window.api.quota.fetch('minimax')");
+      check('quota.fetch（HTTPS / TLS / reqwest 正常）', !!(quotaRes && (quotaRes.ok === true || quotaRes.error)),
+        JSON.stringify({ ok: quotaRes?.ok, groups: quotaRes?.groups?.length, error: quotaRes?.error }).slice(0, 160));
+
+      const pinsBefore = await ev('window.api.pins.list()');
+      const pinsAfter = await ev(`window.api.pins.add({ cwd: ${JSON.stringify(TEST_DIR)}, tool: 'cmd', supplierId: '', model: 'test-model' })`);
+      check('pins.add / list', Array.isArray(pinsAfter) && pinsAfter.length === (pinsBefore?.length || 0) + 1);
+      const addedPin = pinsAfter[pinsAfter.length - 1];
+      const pinsBack = await ev(`window.api.pins.remove(${JSON.stringify(addedPin.id)})`);
+      check('pins.remove', pinsBack.length === (pinsBefore?.length || 0));
+
+      const projAfter = await ev(`window.api.projects.add(${JSON.stringify(TEST_DIR)})`);
+      const projBack = await ev(`window.api.projects.remove(${JSON.stringify(TEST_DIR)})`);
+      check('projects.add / remove', Array.isArray(projAfter) && !projBack.some((p) => p.path === TEST_DIR));
+
+      const clip = await ev('(async () => { await window.api.clipboard.write("clip-tauri-测试"); return await window.api.clipboard.read(); })()');
+      check('clipboard.write / read', clip === 'clip-tauri-测试', JSON.stringify(clip));
+
+      const mig = await ev('window.api.migrate.scan()');
+      check('migrate.scan（cmd manager 导入）', mig && typeof mig.ok === 'boolean',
+        mig && mig.ok ? `suppliers=${mig.suppliers?.length} templates=${mig.templates?.length}` : mig?.error);
+
+      const usage = await ev('window.api.usage.scan(30)');
+      check('usage.scan（读 CLI transcript 统计）', !!(usage && usage.totals && typeof usage.totals.requests === 'number'),
+        usage && `requests=${usage.totals?.requests} files=${usage.files}`);
+
+      const hist = await ev(`window.api.sessions.history({ cwd: ${JSON.stringify(TEST_DIR)}, tool: 'claude', cliSessionId: '' })`);
+      check('sessions.history 返回结构', !!(hist && Array.isArray(hist.messages)));
+
+      // 会话运行中的终端界面截图（此时开屏动画已结束）
+      try {
+        await sleep(300);
+        const shot = await Page.captureScreenshot({ format: 'png' });
+        fs.writeFileSync(path.join(__dirname, '_test_tauri_terminal.png'), Buffer.from(shot.data, 'base64'));
+      } catch { /* 截图失败不影响功能测试 */ }
+
+      // 8. 停止 / 删除
+      const stopped = await ev(`window.api.sessions.stop(${JSON.stringify(sid)})`);
+      await sleep(500);
+      const list2 = await ev('window.api.sessions.list()');
+      check('sessions.stop', stopped === true && list2.find((x) => x.id === sid)?.status === 'exited');
+      const removed = await ev(`window.api.sessions.remove(${JSON.stringify(sid)})`);
+      const list3 = await ev('window.api.sessions.list()');
+      check('sessions.remove', removed === true && !list3.some((x) => x.id === sid));
+
+      // 用假供应商（本地死端口）验证 claude 的 .cmd 垫片包装脚本 + 会话级 --settings 生成
+      const dummy = await ev(`window.api.suppliers.upsert({
+        id: 'e2e-dummy', codexId: 'e2e-dummy', name: 'e2e-dummy', console: '', token: 'sk-test',
+        enabled: true, score: null, note: '',
+        models: [{ name: 'DeepSeek-Flash', enabled: true, topup: null, credit: null, planExpired: '', color: '' }],
+        companyConfigs: [{ tool: 'claude-code', baseUrl: 'http://127.0.0.1:9', model: '', args: '' }]
+      })`);
+      check('suppliers.upsert（新增供应商）', !!(dummy && dummy.id === 'e2e-dummy'));
+      const cs = await ev(`window.api.sessions.start({
+        cwd: ${JSON.stringify(TEST_DIR)}, tool: 'claude', supplierId: 'e2e-dummy',
+        model: 'DeepSeek-Flash', effort: 'low', skipPermissions: true, cols: 100, rows: 30
+      })`);
+      const csid = cs && cs.id;
+      const claudeOut = await waitFor(async () => {
+        const s = await ev(`window.api.sessions.snapshot(${JSON.stringify(csid)})`);
+        if (!s) return null;
+        const clean = s.replace(/\x1b\][^\x07\x1b]*(\x07|\x1b\\)/g, '').replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '');
+        return /claude/i.test(clean) ? s : null;
+      }, 15000);
+      const rawClaude = claudeOut || await ev(`window.api.sessions.snapshot(${JSON.stringify(csid)})`);
+      await sleep(500);
+      const csList = await ev('window.api.sessions.list()');
+      const csv = csList.find((x) => x.id === csid);
+      const cleanOut = rawClaude ? rawClaude.replace(/\x1b\][^\x07\x1b]*(\x07|\x1b\\)/g, '').replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').replace(/[^\S\n]+/g, ' ').replace(/\s+/g, ' ').slice(0, 100) : '';
+      check('claude 会话经 .cmd 垫片包装脚本启动（有 claude 输出）', !!(csid && claudeOut), cleanOut);
+      check('claude 会话仍在运行（pid 存在）', !!(csv && csv.status === 'running' && csv.pid),
+        JSON.stringify({ status: csv?.status, pid: csv?.pid }));
+      const settingsDir = path.join(process.env.TEMP || process.env.TMP || '', 'agenthub-settings');
+      const sfiles = fs.existsSync(settingsDir) ? fs.readdirSync(settingsDir).filter((f) => f.startsWith('claude-')) : [];
+      const hit = sfiles.some((f) => {
+        try {
+          const t = fs.readFileSync(path.join(settingsDir, f), 'utf8');
+          return t.includes('127.0.0.1:9') && t.includes('ANTHROPIC_MODEL') && t.includes('ANTHROPIC_AUTH_TOKEN');
+        } catch { return false; }
+      });
+      check('会话级 --settings 文件已生成（供应商端点/模型/token）', hit, `files=${sfiles.length}`);
+      if (csid) {
+        await ev(`window.api.sessions.stop(${JSON.stringify(csid)})`);
+        await sleep(400);
+        await ev(`window.api.sessions.remove(${JSON.stringify(csid)})`);
+      }
+      await ev("window.api.suppliers.remove('e2e-dummy')");
+    }
+
+    // 9. 截图
+    try {
+      const shot = await Page.captureScreenshot({ format: 'png' });
+      const outPng = path.join(__dirname, '_test_tauri.png');
+      fs.writeFileSync(outPng, Buffer.from(shot.data, 'base64'));
+      check('界面截图', fs.statSync(outPng).size > 1000, outPng);
+    } catch (e) {
+      check('界面截图', false, e.message);
+    }
+  }
+} catch (err) {
+  check('CDP 测试流程', false, err.message);
+} finally {
+  if (client) await client.close().catch(() => {});
+}
+
+const failed = results.filter((r) => !r.ok);
+console.log(`\nRESULT: ${results.length - failed.length}/${results.length} passed`);
+process.exit(failed.length ? 1 : 0);

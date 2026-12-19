@@ -1,0 +1,694 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod commands;
+mod history;
+mod migrate;
+mod notify;
+mod quota;
+mod remote;
+mod sessions;
+mod store;
+mod suppliers;
+mod usage;
+mod util;
+
+use serde_json::{json, Map, Value};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use tauri::{AppHandle, Emitter, Manager, State};
+use util::*;
+
+pub struct AppState {
+    pub store: Arc<store::Store>,
+    pub manager: Arc<Mutex<sessions::SessionManager>>,
+    pub remote: Mutex<Option<remote::RemoteRuntime>>,
+    pub remote_ctx: Arc<Mutex<Option<Arc<remote::RemoteCtx>>>>,
+    pub app: AppHandle,
+}
+
+fn data_dir() -> PathBuf {
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        if !appdata.is_empty() {
+            return PathBuf::from(appdata).join("AgentHub");
+        }
+    }
+    home_dir().join(".config").join("AgentHub")
+}
+
+fn start_remote(state: &AppState) {
+    if let Some(mut rt) = state.remote.lock().unwrap().take() {
+        rt.stop();
+    }
+    *state.remote_ctx.lock().unwrap() = None;
+
+    let settings = state.store.get_settings();
+    let cfg = settings.get("mobile").cloned().unwrap_or_else(|| json!({}));
+    // 控制台服务和推送是两回事：服务默认开着，推送默认关
+    if cfg.get("service").and_then(|v| v.as_bool()) == Some(false) {
+        return;
+    }
+    let port_raw = cfg.get("port").and_then(|v| v.as_f64()).unwrap_or(8777.0) as i64;
+    let port = if port_raw <= 0 || port_raw > 65535 { 8777 } else { port_raw as u16 };
+    let host = jstr_or(&cfg, "host", "127.0.0.1");
+    match remote::start_server(
+        port,
+        host,
+        state.manager.clone(),
+        state.store.clone(),
+        state.app.clone(),
+    ) {
+        Ok((ctx, rt)) => {
+            *state.remote_ctx.lock().unwrap() = Some(ctx);
+            *state.remote.lock().unwrap() = Some(rt);
+        }
+        Err(err) => eprintln!("[agenthub] 手机联动服务启动失败: {err}"),
+    }
+}
+
+/* ================================================================== */
+/* Tauri commands（全部用单个 `req: Value` 参数，前端 shim 统一 invoke）  */
+/* ================================================================== */
+
+#[tauri::command]
+fn app_info(_state: State<'_, AppState>) -> Value {
+    json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "tauri": "Tauri 2",
+        "rust": "Rust",
+        "electron": Value::Null,
+        "node": Value::Null,
+        "platform": "windows",
+        "home": data_dir().to_string_lossy(),
+        "tools": commands::detect_tools()
+    })
+}
+
+#[tauri::command]
+fn sessions_list(state: State<'_, AppState>) -> Value {
+    let m = state.manager.lock().unwrap();
+    m.list()
+}
+
+#[tauri::command]
+fn sessions_snapshot(state: State<'_, AppState>, req: Value) -> Value {
+    let id = req.as_str().unwrap_or("");
+    let m = state.manager.lock().unwrap();
+    json!(m.snapshot(id))
+}
+
+#[tauri::command]
+fn sessions_resume(state: State<'_, AppState>, req: Value) -> Result<Value, String> {
+    let id = jstr(&req, "id");
+    let supplier_id = req.get("supplierId").and_then(|v| v.as_str()).map(|s| s.to_string());
+    let model = req.get("model").and_then(|v| v.as_str()).map(|s| s.to_string());
+    let mut m = state.manager.lock().unwrap();
+    m.resume(&id, supplier_id.as_deref(), model.as_deref())
+}
+
+#[tauri::command]
+fn sessions_start(state: State<'_, AppState>, req: Value) -> Result<Value, String> {
+    let mut m = state.manager.lock().unwrap();
+    m.start(&req)
+}
+
+#[tauri::command]
+fn sessions_stop(state: State<'_, AppState>, req: Value) -> Value {
+    let id = req.as_str().unwrap_or("");
+    let mut m = state.manager.lock().unwrap();
+    json!(m.stop(id))
+}
+
+#[tauri::command]
+fn sessions_remove(state: State<'_, AppState>, req: Value) -> Value {
+    let id = req.as_str().unwrap_or("");
+    let mut m = state.manager.lock().unwrap();
+    json!(m.remove(id))
+}
+
+#[tauri::command]
+fn sessions_write(state: State<'_, AppState>, req: Value) -> Value {
+    let id = jstr(&req, "id");
+    let data = jstr(&req, "data");
+    let mut m = state.manager.lock().unwrap();
+    json!(m.write(&id, &data))
+}
+
+#[tauri::command]
+fn sessions_resize(state: State<'_, AppState>, req: Value) -> Value {
+    let id = jstr(&req, "id");
+    let cols = req.get("cols").and_then(|v| v.as_u64()).unwrap_or(100) as u16;
+    let rows = req.get("rows").and_then(|v| v.as_u64()).unwrap_or(30) as u16;
+    let mut m = state.manager.lock().unwrap();
+    json!(m.resize(&id, cols, rows))
+}
+
+#[tauri::command]
+fn sessions_note(state: State<'_, AppState>, req: Value) -> Value {
+    let id = jstr(&req, "id");
+    let note = jstr(&req, "note");
+    let cwd = jstr(&req, "cwd");
+    let text = state.store.set_note(&id, &note, &cwd);
+    {
+        let mut m = state.manager.lock().unwrap();
+        m.notify_note(&id);
+    }
+    json!(text)
+}
+
+#[tauri::command]
+fn sessions_set_model(state: State<'_, AppState>, req: Value) -> Value {
+    let id = jstr(&req, "id");
+    let supplier_id = jstr(&req, "supplierId");
+    let model = jstr(&req, "model");
+    let mut m = state.manager.lock().unwrap();
+    m.set_model(&id, &supplier_id, &model)
+}
+
+#[tauri::command]
+fn sessions_history(req: Value) -> Value {
+    let cwd = jstr(&req, "cwd");
+    let tool = jstr_or(&req, "tool", "claude");
+    let cli_session_id = jstr(&req, "cliSessionId");
+    let limit = req.get("limit").and_then(|v| v.as_u64()).unwrap_or(60) as usize;
+    history::read_conversation(&cwd, &tool, &cli_session_id, if limit == 0 { 60 } else { limit })
+}
+
+#[tauri::command]
+fn sessions_open_console(req: Value) -> Value {
+    let url = req.as_str().unwrap_or("");
+    if url.starts_with("http://") || url.starts_with("https://") {
+        let _ = open::that_detached(url);
+    }
+    json!(true)
+}
+
+#[tauri::command]
+fn sessions_open_external(state: State<'_, AppState>, req: Value) -> Value {
+    let cwd = jstr(&req, "cwd");
+    let tool = jstr_or(&req, "tool", "claude");
+    let model = jstr(&req, "model");
+    let effort = jstr(&req, "effort");
+    let cli_session_id = jstr(&req, "cliSessionId");
+    let resume_id = jstr(&req, "resumeId");
+    let agents = state.store.list_agents();
+    let spec = commands::build_command(
+        &commands::BuildSession {
+            tool: &tool,
+            model: &model,
+            effort: &effort,
+            skip_permissions: true,
+            cli_session_id: &cli_session_id,
+            resume_id: &resume_id,
+            settings_path: "",
+            supplier: None,
+            mcp_extra_args: &[],
+        },
+        &agents,
+    );
+    let sys_root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
+    let wt = std::path::Path::new(&sys_root)
+        .join("System32")
+        .join("wt.exe");
+    if !wt.exists() {
+        if !cwd.is_empty() {
+            let _ = open::that_detached(&cwd);
+        }
+        return json!({ "ok": false, "reason": "未找到 Windows Terminal（wt.exe），已改为在资源管理器中打开目录" });
+    }
+    let mut cmd = std::process::Command::new(&wt);
+    cmd.arg("new-tab").arg("-d").arg(&cwd).arg(&spec.file);
+    for a in &spec.args {
+        cmd.arg(a);
+    }
+    match cmd.spawn() {
+        Ok(_) => json!({ "ok": true }),
+        Err(err) => json!({ "ok": false, "reason": format!("启动 Windows Terminal 失败：{err}") }),
+    }
+}
+
+#[tauri::command]
+async fn dialog_pick_dir() -> Result<Value, String> {
+    let picked = tauri::async_runtime::spawn_blocking(|| {
+        rfd::FileDialog::new()
+            .set_title("选择工作目录")
+            .pick_folder()
+    })
+    .await
+    .unwrap_or(None);
+    Ok(match picked {
+        Some(p) => json!(p.to_string_lossy()),
+        None => Value::Null,
+    })
+}
+
+#[tauri::command]
+fn shell_open_path(req: Value) -> Value {
+    let p = req.as_str().unwrap_or("");
+    if p.is_empty() {
+        return json!(false);
+    }
+    json!(open::that(p).is_ok())
+}
+
+#[tauri::command]
+fn shell_show_item(req: Value) -> Value {
+    let p = req.as_str().unwrap_or("");
+    if !p.is_empty() {
+        let _ = std::process::Command::new("explorer.exe")
+            .arg(format!("/select,{}", p))
+            .spawn();
+    }
+    Value::Null
+}
+
+#[tauri::command]
+fn settings_get(state: State<'_, AppState>) -> Value {
+    state.store.get_settings()
+}
+
+#[tauri::command]
+fn settings_save(state: State<'_, AppState>, req: Value) -> Value {
+    let saved = state.store.save_settings(&req);
+    start_remote(&state);
+    saved
+}
+
+#[tauri::command]
+fn providers_list(state: State<'_, AppState>) -> Value {
+    state.store.list_suppliers()
+}
+
+#[tauri::command]
+fn providers_active(state: State<'_, AppState>) -> Value {
+    state.store.get_active_supplier().unwrap_or(Value::Null)
+}
+
+#[tauri::command]
+fn providers_set_active(state: State<'_, AppState>, req: Value) -> Value {
+    let id = req.as_str().unwrap_or("");
+    state.store.set_active_supplier(id).unwrap_or(Value::Null)
+}
+
+#[tauri::command]
+fn suppliers_list(state: State<'_, AppState>) -> Value {
+    state.store.list_suppliers()
+}
+
+#[tauri::command]
+fn suppliers_active(state: State<'_, AppState>) -> Value {
+    state.store.get_active_supplier().unwrap_or(Value::Null)
+}
+
+#[tauri::command]
+fn suppliers_set_active(state: State<'_, AppState>, req: Value) -> Value {
+    let id = req.as_str().unwrap_or("");
+    state.store.set_active_supplier(id).unwrap_or(Value::Null)
+}
+
+#[tauri::command]
+fn suppliers_upsert(state: State<'_, AppState>, req: Value) -> Result<Value, String> {
+    state.store.upsert_supplier(&req)
+}
+
+#[tauri::command]
+fn suppliers_remove(state: State<'_, AppState>, req: Value) -> Value {
+    let id = req.as_str().unwrap_or("");
+    state.store.remove_supplier(id)
+}
+
+#[tauri::command]
+fn templates_list(state: State<'_, AppState>) -> Value {
+    state.store.list_templates()
+}
+
+#[tauri::command]
+fn pins_list(state: State<'_, AppState>) -> Value {
+    state.store.list_pinned()
+}
+
+#[tauri::command]
+fn pins_add(state: State<'_, AppState>, req: Value) -> Value {
+    state.store.add_pinned(&req)
+}
+
+#[tauri::command]
+fn pins_remove(state: State<'_, AppState>, req: Value) -> Value {
+    let id = req.as_str().unwrap_or("");
+    state.store.remove_pinned(id)
+}
+
+#[tauri::command]
+fn push_set(state: State<'_, AppState>, req: Value) -> Value {
+    let session_id = jstr(&req, "sessionId");
+    let on = req.get("on").map(truthy).unwrap_or(false);
+    let enabled = state.store.set_session_push(&session_id, on);
+    {
+        let mut m = state.manager.lock().unwrap();
+        m.notify_update(&session_id);
+    }
+    json!(enabled)
+}
+
+#[tauri::command]
+fn push_list(state: State<'_, AppState>) -> Value {
+    state.store.list_session_push()
+}
+
+#[tauri::command]
+async fn notify_test(state: State<'_, AppState>, req: Value) -> Result<Value, String> {
+    let settings = state.store.get_settings();
+    let cfg = settings.get("mobile").cloned().unwrap_or_else(|| json!({}));
+    let host = jstr_or(&cfg, "host", "127.0.0.1");
+    let port = cfg.get("port").and_then(|v| v.as_f64()).unwrap_or(8777.0) as i64;
+    let public_url = jstr(&cfg, "publicUrl");
+    let url = if !public_url.is_empty() {
+        public_url
+    } else {
+        format!("http://{}:{}/", host, port)
+    };
+    let mut msg = Map::new();
+    msg.insert("title".into(), json!("AgentHub 测试推送"));
+    msg.insert("body".into(), json!("推送通道正常 ✓  （这是测试消息）"));
+    msg.insert("group".into(), json!("AgentHub"));
+    msg.insert("level".into(), json!("active"));
+    msg.insert("url".into(), json!(url));
+    if let Some(obj) = req.as_object() {
+        for (k, v) in obj {
+            msg.insert(k.clone(), v.clone());
+        }
+    }
+    let res = notify::push(&cfg, &Value::Object(msg)).await;
+    Ok(res)
+}
+
+#[tauri::command]
+fn clipboard_read() -> Value {
+    let text = arboard::Clipboard::new()
+        .and_then(|mut c| c.get_text())
+        .unwrap_or_default();
+    json!(text)
+}
+
+#[tauri::command]
+fn clipboard_write(req: Value) -> Value {
+    let text = req.as_str().unwrap_or("").to_string();
+    let ok = match arboard::Clipboard::new() {
+        Ok(mut c) => c.set_text(text).is_ok(),
+        Err(_) => false,
+    };
+    json!(ok)
+}
+
+#[tauri::command]
+async fn quota_fetch(state: State<'_, AppState>, req: Value) -> Result<Value, String> {
+    let supplier_id = req.as_str().unwrap_or("");
+    let sup = state
+        .store
+        .get_supplier(supplier_id)
+        .or_else(|| state.store.get_active_supplier());
+    let Some(sup) = sup else {
+        return Ok(json!({ "ok": false, "error": "还没有配置供应商" }));
+    };
+    let cfgs = as_array(sup.get("companyConfigs"));
+    let cfg = cfgs.iter().find(|c| {
+        let t = jstr(c, "tool").to_lowercase();
+        t == "claude-code" || t == "claude"
+    });
+    let base_url = cfg
+        .map(|c| jstr(c, "baseUrl"))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| jstr(&sup, "baseUrl"));
+    let token = jstr(&sup, "token");
+    Ok(quota::fetch_quota(&token, &base_url).await)
+}
+
+#[tauri::command]
+async fn usage_scan(state: State<'_, AppState>, req: Value) -> Result<Value, String> {
+    let days = req.as_i64().unwrap_or(30);
+    let mut res = usage::scan_usage(days);
+    if let Some(entries) = res.get("entries").and_then(|v| v.as_array()).cloned() {
+        let start = entries.len().saturating_sub(5000);
+        for e in &entries[start..] {
+            let model = jstr(e, "model");
+            let day = jstr(e, "day");
+            let at = e.get("at").and_then(|v| v.as_i64()).unwrap_or(0);
+            let input = e.get("input").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let output = e.get("output").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let cache_read = e.get("cacheRead").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let cache_write = e.get("cacheWrite").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            state
+                .store
+                .record_usage(&model, &day, at, input, output, cache_read, cache_write);
+        }
+        state.store.persist_usage();
+    }
+    res["ledger"] = state.store.get_usage();
+    Ok(res)
+}
+
+#[tauri::command]
+fn usage_get(state: State<'_, AppState>) -> Value {
+    state.store.get_usage()
+}
+
+#[tauri::command]
+fn usage_reset(state: State<'_, AppState>) -> Value {
+    state.store.reset_usage()
+}
+
+#[tauri::command]
+fn migrate_scan(req: Value) -> Value {
+    let root = req.as_str().filter(|s| !s.is_empty()).map(|s| s.to_string());
+    migrate::scan(root.as_deref())
+}
+
+#[tauri::command]
+fn migrate_suppliers(state: State<'_, AppState>, req: Value) -> Value {
+    let file = req.as_str().filter(|s| !s.is_empty()).map(|s| s.to_string());
+    let target = match file {
+        Some(f) => Some(PathBuf::from(f)),
+        None => {
+            let dir = migrate::detect_cmd_manager_dir();
+            suppliers::find_workbook(dir.as_ref().map(|d| d.to_string_lossy().to_string()).as_deref())
+        }
+    };
+    let Some(target) = target else {
+        return json!({ "ok": false, "error": "没找到 llm_supplier.xlsx" });
+    };
+    let wb = suppliers::read_workbook(&target);
+    if wb.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+        return wb;
+    }
+    let scan = json!({
+        "suppliers": wb.get("suppliers").cloned().unwrap_or(json!([])),
+        "agents": wb.get("agents").cloned().unwrap_or(json!([])),
+        "schedules": wb.get("schedules").cloned().unwrap_or(json!([]))
+    });
+    let res = state.store.apply_import(&scan);
+    json!({
+        "ok": true,
+        "source": target.to_string_lossy(),
+        "suppliers": as_array(wb.get("suppliers")).len(),
+        "agents": as_array(wb.get("agents")).len(),
+        "schedules": as_array(wb.get("schedules")).len(),
+        "res": res
+    })
+}
+
+#[tauri::command]
+fn migrate_apply(state: State<'_, AppState>, req: Value) -> Value {
+    state.store.apply_import(&req)
+}
+
+#[tauri::command]
+fn projects_list(state: State<'_, AppState>) -> Value {
+    state.store.list_projects()
+}
+
+#[tauri::command]
+fn projects_add(state: State<'_, AppState>, req: Value) -> Value {
+    let dir = req.as_str().unwrap_or("");
+    state.store.add_project(dir)
+}
+
+#[tauri::command]
+fn projects_remove(state: State<'_, AppState>, req: Value) -> Value {
+    let dir = req.as_str().unwrap_or("");
+    state.store.remove_project(dir)
+}
+
+/* ================================================================== */
+
+fn main() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = win.unminimize();
+                let _ = win.show();
+                let _ = win.set_focus();
+            }
+        }))
+        .setup(|app| {
+            let dir = data_dir();
+            let _ = std::fs::create_dir_all(&dir);
+            commands::resolve_tools();
+            let store = Arc::new(store::Store::new(&dir));
+
+            let app_handle = app.handle().clone();
+            let remote_ctx: Arc<Mutex<Option<Arc<remote::RemoteCtx>>>> = Arc::new(Mutex::new(None));
+
+            let sink: sessions::EventSink = {
+                let app_for_sink = app_handle.clone();
+                let slot = remote_ctx.clone();
+                Arc::new(move |evt: Value| {
+                    let _ = app_for_sink.emit("session:event", evt.clone());
+                    let ctx_opt = slot.lock().unwrap().clone();
+                    let Some(ctx) = ctx_opt else { return };
+                    let kind = evt.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                    if kind == "data" {
+                        ctx.broadcast(
+                            "data",
+                            json!({
+                                "id": evt.get("id").cloned().unwrap_or(Value::Null),
+                                "data": evt.get("data").cloned().unwrap_or(Value::Null)
+                            }),
+                        );
+                    } else if kind == "exit" {
+                        let id = jstr(&evt, "id");
+                        ctx.broadcast("exit", json!({ "id": id }));
+                        let cfg = ctx
+                            .store
+                            .get_settings()
+                            .get("mobile")
+                            .cloned()
+                            .unwrap_or_else(|| json!({}));
+                        let task_level = jstr_or(&cfg, "granularity", "task") != "turn";
+                        let allow = ctx.store.push_enabled_for(&id);
+                        let notify_exit = cfg.get("notifyExit").map(truthy).unwrap_or(false);
+                        if notify_exit && allow && task_level {
+                            let name = jstr(&evt, "name");
+                            let model = jstr(&evt, "model");
+                            let tool = jstr(&evt, "tool");
+                            let label = if model.is_empty() { tool } else { model };
+                            let body = format!("{}（{}）整个任务已结束", name, label);
+                            let ctx2 = ctx.clone();
+                            tauri::async_runtime::spawn(async move {
+                                let _ = ctx2
+                                    .push_to_phone(json!({
+                                        "title": "任务完成", "body": body, "group": "AgentHub"
+                                    }))
+                                    .await;
+                            });
+                        }
+                    }
+                })
+            };
+
+            let manager = Arc::new(Mutex::new(sessions::SessionManager::new(
+                store.clone(),
+                sink,
+                Some(dir.join("sessions.json")),
+            )));
+            {
+                let mut m = manager.lock().unwrap();
+                m.bind_self(Arc::downgrade(&manager));
+            }
+
+            let state = AppState {
+                store,
+                manager,
+                remote: Mutex::new(None),
+                remote_ctx,
+                app: app_handle,
+            };
+            start_remote(&state);
+            app.manage(state);
+
+            // 开发用：AGENTHUB_AUTOSTART="目录|工具" 启动时自动开一个会话
+            if let Ok(spec) = std::env::var("AGENTHUB_AUTOSTART") {
+                if !spec.is_empty() {
+                    let mgr = app.state::<AppState>().manager.clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_millis(1200));
+                        let mut parts = spec.splitn(2, '|');
+                        let dir = parts.next().unwrap_or("").to_string();
+                        let tool = parts.next().unwrap_or("cmd").to_string();
+                        let cwd = if dir.is_empty() {
+                            std::env::current_dir()
+                                .map(|p| p.to_string_lossy().to_string())
+                                .unwrap_or_default()
+                        } else {
+                            dir
+                        };
+                        let res = {
+                            let mut m = mgr.lock().unwrap();
+                            m.start(&json!({ "cwd": cwd, "tool": tool, "cols": 100, "rows": 30 }))
+                        };
+                        if let Err(err) = res {
+                            eprintln!("[agenthub] autostart failed: {err}");
+                        }
+                    });
+                }
+            }
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            app_info,
+            sessions_list,
+            sessions_snapshot,
+            sessions_resume,
+            sessions_start,
+            sessions_stop,
+            sessions_remove,
+            sessions_write,
+            sessions_resize,
+            sessions_note,
+            sessions_set_model,
+            sessions_history,
+            sessions_open_console,
+            sessions_open_external,
+            dialog_pick_dir,
+            shell_open_path,
+            shell_show_item,
+            settings_get,
+            settings_save,
+            providers_list,
+            providers_active,
+            providers_set_active,
+            suppliers_list,
+            suppliers_active,
+            suppliers_set_active,
+            suppliers_upsert,
+            suppliers_remove,
+            templates_list,
+            pins_list,
+            pins_add,
+            pins_remove,
+            push_set,
+            push_list,
+            notify_test,
+            clipboard_read,
+            clipboard_write,
+            quota_fetch,
+            usage_scan,
+            usage_get,
+            usage_reset,
+            migrate_scan,
+            migrate_suppliers,
+            migrate_apply,
+            projects_list,
+            projects_add,
+            projects_remove
+        ])
+        .build(tauri::generate_context!())
+        .expect("error while building AgentHub")
+        .run(|app_handle, event| {
+            if let tauri::RunEvent::Exit = event {
+                if let Some(state) = app_handle.try_state::<AppState>() {
+                    if let Ok(mut m) = state.manager.lock() {
+                        m.kill_all();
+                    }
+                }
+            }
+        });
+}

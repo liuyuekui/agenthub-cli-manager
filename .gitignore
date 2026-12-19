@@ -6,6 +6,10 @@ pnpm-debug.log*
 
 # ---- 构建产物 ----
 subproject/electron_app/output/dist/
+subproject/tauri_app/src-tauri/target/
+subproject/tauri_app/src-tauri/gen/
+subproject/tauri_app/output/*.log
+subproject/tauri_app/output/_test_*.png
 *.exe
 *.msi
 *.blockmap
@@ -31,6 +35,7 @@ config.local.yaml
 **/index.html
 # 例外：应用真正的入口页要保留
 !subproject/electron_app/renderer/index.html
+!subproject/tauri_app/renderer/index.html
 
 # ---- 编辑器 / 系统 ----
 .vscode/

@@ -6,6 +6,19 @@
 
 ## [未发布]
 
+### 新增
+
+- **Tauri 2 + Rust 后端实现**（`subproject/tauri_app`）：Electron 主进程的 10 个模块
+  （store / suppliers / migrate / commands / sessions / history / usage / quota / notify / remote）
+  全部用 Rust 重写（portable-pty、calamine、axum、reqwest），渲染层（xterm.js + 原生 JS/CSS）原样复用，
+  通过 `renderer/tauri-api.js` 提供与 `preload.js` 完全一致的 `window.api`；
+  与 Electron 版共用 `%APPDATA%\AgentHub\` 数据目录。
+- 端到端自测脚本 `subproject/tauri_app/output/test-e2e.mjs`（WebView2 远程调试 + 手机控制台 HTTP 接口）。
+
+### 修复
+
+- 编辑模型供应商后 `state.providers` 未同步，导致「新增会话」弹窗里看不到刚加的模型（需重启才出现）。
+
 ## [0.1.0] - 2026-12-09
 
 首个可用版本。

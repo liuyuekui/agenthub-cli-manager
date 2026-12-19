@@ -1,0 +1,719 @@
+//! 手机联动：内置 HTTP 服务 + 手机控制台 + 命令入口 + hook 接收（对齐 `src/remote.js`）。
+//!
+//!   GET  /                       手机控制台
+//!   GET  /api/sessions           会话列表
+//!   GET  /api/sessions/{id}      会话详情（含最近输出）
+//!   POST /api/sessions/{id}/input  {text, enter}
+//!   POST /api/sessions/start      {cwd, tool, supplierId, model}
+//!   POST /api/sessions/{id}/stop
+//!   POST /api/command             {cmd}
+//!   POST /api/hook                Claude Code hook 事件
+//!   GET  /api/events              SSE
+
+use crate::notify;
+use crate::sessions::SessionManager;
+use crate::store::Store;
+use crate::util::*;
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::{Html, IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use futures_util::stream::Stream;
+use serde_json::{json, Map, Value};
+use std::convert::Infallible;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::sync::{broadcast, watch};
+
+pub struct RemoteCtx {
+    pub manager: Arc<Mutex<SessionManager>>,
+    pub store: Arc<Store>,
+    pub tx: broadcast::Sender<(String, String)>,
+    pub app: tauri::AppHandle,
+    pub last_command: Mutex<String>,
+    pub ntfy_cursor: Mutex<Option<String>>,
+}
+
+pub struct RemoteRuntime {
+    shutdown: Option<tokio::sync::oneshot::Sender<()>>,
+    stop_watch: watch::Sender<bool>,
+}
+
+impl RemoteRuntime {
+    pub fn stop(&mut self) {
+        let _ = self.stop_watch.send(true);
+        if let Some(tx) = self.shutdown.take() {
+            let _ = tx.send(());
+        }
+    }
+}
+
+impl Drop for RemoteRuntime {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+fn summary(view: &Value) -> Value {
+    json!({
+        "id": jstr(view, "id"),
+        "name": jstr(view, "name"),
+        "cwd": jstr(view, "cwd"),
+        "tool": jstr(view, "tool"),
+        "model": jstr(view, "model"),
+        "supplier": jstr(view, "supplierName"),
+        "status": jstr(view, "status"),
+        "startedAt": view.get("startedAt").cloned().unwrap_or(Value::Null),
+        "lastActivityAt": view.get("lastActivityAt").cloned().unwrap_or(Value::Null),
+        "note": jstr(view, "note"),
+        "pid": view.get("pid").cloned().unwrap_or(Value::Null)
+    })
+}
+
+impl RemoteCtx {
+    fn sessions(&self) -> Vec<Value> {
+        let views = {
+            let m = self.manager.lock().unwrap();
+            m.list()
+        };
+        as_array(Some(&views)).iter().map(summary).collect()
+    }
+
+    /// 有新输出 / 状态变化时，通知所有 SSE 客户端
+    pub fn broadcast(&self, event: &str, data: Value) {
+        let payload = serde_json::to_string(&data).unwrap_or_else(|_| "null".to_string());
+        let _ = self.tx.send((event.to_string(), payload));
+    }
+
+    fn mobile_cfg(&self) -> Value {
+        let settings = self.store.get_settings();
+        settings.get("mobile").cloned().unwrap_or_else(|| json!({}))
+    }
+
+    /// 推送到手机
+    pub async fn push_to_phone(&self, msg: Value) -> Value {
+        let cfg = self.mobile_cfg();
+        if !cfg.get("enabled").map(truthy).unwrap_or(false) {
+            return json!({ "ok": false, "error": "手机联动没开" });
+        }
+        let public_url = jstr(&cfg, "publicUrl");
+        let url = if !public_url.is_empty() {
+            public_url
+        } else {
+            let host = jstr_or(&cfg, "host", "127.0.0.1");
+            let port = cfg.get("port").and_then(|v| v.as_f64()).unwrap_or(8777.0) as i64;
+            format!("http://{}:{}/", host, port)
+        };
+        let mut merged = Map::new();
+        merged.insert("url".into(), json!(url));
+        if let Some(obj) = msg.as_object() {
+            for (k, v) in obj {
+                merged.insert(k.clone(), v.clone());
+            }
+        }
+        notify::push(&cfg, &Value::Object(merged)).await
+    }
+
+    fn granularity(&self) -> &'static str {
+        let cfg = self.mobile_cfg();
+        if jstr(&cfg, "granularity") == "turn" {
+            "turn"
+        } else {
+            "task"
+        }
+    }
+
+    fn push_allowed(&self, session_id: &str) -> bool {
+        let cfg = self.mobile_cfg();
+        if !cfg.get("enabled").map(truthy).unwrap_or(false) {
+            return false;
+        }
+        if cfg.get("allSessions").map(truthy).unwrap_or(false) {
+            return true;
+        }
+        cfg.get("sessionPush")
+            .and_then(|sp| sp.get(session_id))
+            .map(truthy)
+            .unwrap_or(false)
+    }
+
+    fn on_push_result(&self, what: &str, res: &Value) {
+        if res.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+            return;
+        }
+        let reason = {
+            let e = jstr(res, "error");
+            if !e.is_empty() { e } else { jstr(res, "text") }
+        };
+        let reason = if reason.is_empty() { "未知原因".to_string() } else { reason };
+        let payload = json!({
+            "ok": false,
+            "msg": format!("{}：推送失败（{}）", what, reason)
+        });
+        use tauri::Emitter;
+        let _ = self.app.emit("push:result", payload);
+    }
+
+    /// Claude Code hook 事件
+    pub async fn handle_hook(&self, body: &Value) -> Value {
+        let session_id = jstr(body, "session_id");
+        let kind = {
+            let k = jstr(body, "hook_event_name");
+            if !k.is_empty() { k } else { jstr(body, "hook_event") }
+        };
+        let views = {
+            let m = self.manager.lock().unwrap();
+            m.list()
+        };
+        let list = as_array(Some(&views));
+        let s = list
+            .iter()
+            .find(|x| jstr(x, "cliSessionId") == session_id)
+            .or_else(|| list.iter().find(|x| jstr(x, "id") == session_id))
+            .cloned();
+        let where_ = match &s {
+            Some(v) => {
+                let m = jstr(v, "model");
+                let t = jstr(v, "tool");
+                format!("{} · {}", jstr(v, "name"), if m.is_empty() { t } else { m })
+            }
+            None => {
+                if session_id.is_empty() {
+                    "未知会话".to_string()
+                } else {
+                    session_id.clone()
+                }
+            }
+        };
+
+        let (title, text, level, mut push) = match kind.as_str() {
+            "Stop" => {
+                let last = body
+                    .get("last_assistant_message")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let cut: String = last.chars().take(800).collect();
+                let text = if !cut.is_empty() {
+                    cut
+                } else {
+                    format!("{} 已结束本轮", where_)
+                };
+                ("对话完成".to_string(), text, "active".to_string(), self.granularity() == "turn")
+            }
+            "PermissionRequest" => {
+                let tool_name = {
+                    let t = jstr(body, "tool_name");
+                    if t.is_empty() { "工具".to_string() } else { t }
+                };
+                (
+                    "需要你确认".to_string(),
+                    format!("{}\n{} 需要批准\n回复数字或 y/n 即可", where_, tool_name),
+                    "timeSensitive".to_string(),
+                    true,
+                )
+            }
+            "Notification" => {
+                let message = {
+                    let m = jstr(body, "message");
+                    if m.is_empty() { "终端在等你输入".to_string() } else { m }
+                };
+                (
+                    "需要你看看".to_string(),
+                    format!("{}\n{}", where_, message),
+                    "active".to_string(),
+                    true,
+                )
+            }
+            _ => {
+                let js = serde_json::to_string(body).unwrap_or_default();
+                (
+                    "AgentHub".to_string(),
+                    js.chars().take(400).collect(),
+                    "active".to_string(),
+                    false,
+                )
+            }
+        };
+
+        let allow = match &s {
+            Some(v) => self.push_allowed(&jstr(v, "id")),
+            None => false,
+        };
+        if !allow {
+            push = false;
+        }
+
+        let at = now_ms();
+        self.broadcast(
+            "hook",
+            json!({ "kind": kind, "sessionId": session_id, "title": title, "text": text, "at": at, "pushed": push }),
+        );
+        if push {
+            let res = self
+                .push_to_phone(json!({
+                    "title": title, "body": text, "level": level, "tags": "robot", "group": "AgentHub"
+                }))
+                .await;
+            self.on_push_result(&title, &res);
+        }
+        json!({ "kind": kind, "sessionId": session_id, "title": title, "pushed": push })
+    }
+
+    /// 执行一条手机命令
+    pub async fn run_command(&self, raw: &str) -> Value {
+        let cmd = raw.trim().to_string();
+        {
+            let mut lc = self.last_command.lock().unwrap();
+            *lc = cmd.clone();
+        }
+        if cmd.is_empty() {
+            return json!({ "reply": "（空命令）" });
+        }
+        let views = {
+            let m = self.manager.lock().unwrap();
+            m.list()
+        };
+        let sessions = as_array(Some(&views));
+        let running: Vec<&Value> = sessions
+            .iter()
+            .filter(|s| jstr(s, "status") == "running")
+            .collect();
+        let target: Option<Value> = running
+            .last()
+            .copied()
+            .or_else(|| sessions.last())
+            .cloned();
+
+        // 状态
+        if matches!(cmd.to_lowercase().as_str(), "状态" | "status" | "ls" | "列表") {
+            let mut lines: Vec<String> = Vec::new();
+            for s in &sessions {
+                let id = jstr(s, "id");
+                let tail_raw = {
+                    let m = self.manager.lock().unwrap();
+                    m.tail(&id, 3)
+                };
+                let collapsed = regex::Regex::new(r"\s+")
+                    .map(|re| re.replace_all(&tail_raw, " ").to_string())
+                    .unwrap_or(tail_raw);
+                let chars: Vec<char> = collapsed.chars().collect();
+                let tail: String = chars[chars.len().saturating_sub(120)..].iter().collect();
+                let model_or_tool = {
+                    let m = jstr(s, "model");
+                    if m.is_empty() { jstr(s, "tool") } else { m }
+                };
+                lines.push(format!(
+                    "· {} [{}] {} @ {}\n  {}",
+                    jstr(s, "name"),
+                    jstr(s, "status"),
+                    model_or_tool,
+                    jstr(s, "cwd"),
+                    tail
+                ));
+            }
+            let text = if lines.is_empty() { "（还没有会话）".to_string() } else { lines.join("\n\n") };
+            return self.reply(text).await;
+        }
+
+        // 停止
+        if matches!(cmd.to_lowercase().as_str(), "停止" | "stop" | "kill") {
+            let Some(t) = &target else { return self.reply("（没有会话）".into()).await };
+            let id = jstr(t, "id");
+            {
+                let mut m = self.manager.lock().unwrap();
+                m.stop(&id);
+            }
+            return self
+                .reply(format!("已停止：{}", jstr(t, "name")))
+                .await;
+        }
+
+        // 新建
+        if let Some(captures) = regex::Regex::new(r"^新建\s+(.+)$").ok().and_then(|re| re.captures(&cmd).map(|c| c.get(1).unwrap().as_str().trim().to_string())) {
+            let cwd = captures;
+            let res = {
+                let mut m = self.manager.lock().unwrap();
+                m.start(&json!({ "cwd": cwd, "tool": "claude" }))
+            };
+            return match res {
+                Ok(s) => self.reply(format!("已新建会话：{} @ {}", jstr(&s, "name"), cwd)).await,
+                Err(err) => self.reply(format!("新建失败：{}", err)).await,
+            };
+        }
+
+        // 选 N / 数字
+        let mut picked: Option<String> = None;
+        if let Ok(re) = regex::Regex::new(r"(?i)^(?:选|选择|answer)\s*([\d.]+)$") {
+            if let Some(c) = re.captures(&cmd) {
+                picked = Some(c.get(1).unwrap().as_str().to_string());
+            }
+        }
+        if picked.is_none() {
+            if let Ok(re) = regex::Regex::new(r"^(\d+)$") {
+                if let Some(c) = re.captures(&cmd) {
+                    picked = Some(c.get(1).unwrap().as_str().to_string());
+                }
+            }
+        }
+        if let Some(n) = picked {
+            let Some(t) = &target else { return self.reply("（没有会话）".into()).await };
+            let id = jstr(t, "id");
+            {
+                let mut m = self.manager.lock().unwrap();
+                m.write(&id, &format!("{}\r", n));
+            }
+            return self
+                .reply(format!("已回复 {} 给 {}", n, jstr(t, "name")))
+                .await;
+        }
+
+        let lower = cmd.to_lowercase();
+
+        // 同意 / 拒绝 / 中断
+        if matches!(lower.as_str(), "y" | "yes" | "同意" | "批准" | "ok") {
+            let Some(t) = &target else { return self.reply("（没有会话）".into()).await };
+            let id = jstr(t, "id");
+            {
+                let mut m = self.manager.lock().unwrap();
+                m.write(&id, "y\r");
+            }
+            return self.reply(format!("已同意：{}", jstr(t, "name"))).await;
+        }
+        if matches!(lower.as_str(), "n" | "no" | "拒绝" | "否") {
+            let Some(t) = &target else { return self.reply("（没有会话）".into()).await };
+            let id = jstr(t, "id");
+            {
+                let mut m = self.manager.lock().unwrap();
+                m.write(&id, "n\r");
+            }
+            return self.reply(format!("已拒绝：{}", jstr(t, "name"))).await;
+        }
+        if matches!(lower.as_str(), "esc" | "中断" | "ctrl+c") {
+            let Some(t) = &target else { return self.reply("（没有会话）".into()).await };
+            let id = jstr(t, "id");
+            {
+                let mut m = self.manager.lock().unwrap();
+                m.write(&id, "\x03");
+            }
+            return self.reply(format!("已中断：{}", jstr(t, "name"))).await;
+        }
+
+        // 继续 / 其它 → 当成输入
+        let Some(t) = &target else { return self.reply("（没有会话）".into()).await };
+        let text = if matches!(lower.as_str(), "继续" | "continue" | "go" | "继续吧") {
+            "继续".to_string()
+        } else {
+            cmd.clone()
+        };
+        let id = jstr(t, "id");
+        {
+            let mut m = self.manager.lock().unwrap();
+            m.write(&id, &format!("{}\r", text));
+        }
+        self.reply(format!("已发给 {}：{}", jstr(t, "name"), text))
+            .await
+    }
+
+    async fn reply(&self, text: String) -> Value {
+        let _ = self
+            .push_to_phone(json!({ "title": "AgentHub 回复", "body": text, "group": "AgentHub" }))
+            .await;
+        self.broadcast("reply", json!({ "text": text, "at": now_ms() }));
+        json!({ "reply": text })
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* HTTP handlers                                                       */
+/* ------------------------------------------------------------------ */
+
+async fn panel() -> Html<&'static str> {
+    Html(include_str!("panel.html"))
+}
+
+async fn api_sessions(State(ctx): State<Arc<RemoteCtx>>) -> Json<Value> {
+    Json(json!({ "ok": true, "sessions": ctx.sessions() }))
+}
+
+async fn api_session_detail(
+    State(ctx): State<Arc<RemoteCtx>>,
+    Path(id): Path<String>,
+) -> Json<Value> {
+    let found = {
+        let m = ctx.manager.lock().unwrap();
+        let views = m.list();
+        let list = as_array(Some(&views));
+        list.iter()
+            .find(|v| jstr(v, "id") == id)
+            .cloned()
+            .map(|v| (summary(&v), strip_ansi(&m.tail(&id, 200))))
+    };
+    match found {
+        Some((sum, output)) => Json(json!({ "ok": true, "session": sum, "output": output })),
+        None => Json(json!({ "ok": false, "error": "会话不存在" })),
+    }
+}
+
+async fn api_session_input(
+    State(ctx): State<Arc<RemoteCtx>>,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> Json<Value> {
+    let text = jstr(&body, "text");
+    let enter = body.get("enter").and_then(|v| v.as_bool()) != Some(false);
+    let payload = if enter { format!("{}\r", text) } else { text };
+    let ok = {
+        let mut m = ctx.manager.lock().unwrap();
+        m.write(&id, &payload)
+    };
+    Json(json!({ "ok": ok, "error": if ok { "" } else { "会话不在了" } }))
+}
+
+async fn api_session_stop(
+    State(ctx): State<Arc<RemoteCtx>>,
+    Path(id): Path<String>,
+) -> Json<Value> {
+    let ok = {
+        let mut m = ctx.manager.lock().unwrap();
+        m.stop(&id)
+    };
+    Json(json!({ "ok": ok }))
+}
+
+async fn api_sessions_start(
+    State(ctx): State<Arc<RemoteCtx>>,
+    Json(body): Json<Value>,
+) -> Json<Value> {
+    let payload = json!({
+        "cwd": jstr(&body, "cwd"),
+        "tool": jstr_or(&body, "tool", "claude"),
+        "supplierId": jstr(&body, "supplierId"),
+        "model": jstr(&body, "model"),
+        "name": body.get("name").cloned().unwrap_or(Value::Null)
+    });
+    let res = {
+        let mut m = ctx.manager.lock().unwrap();
+        m.start(&payload)
+    };
+    match res {
+        Ok(view) => Json(json!({ "ok": true, "session": summary(&view) })),
+        Err(err) => Json(json!({ "ok": false, "error": err })),
+    }
+}
+
+async fn api_command(
+    State(ctx): State<Arc<RemoteCtx>>,
+    Json(body): Json<Value>,
+) -> Json<Value> {
+    let result = ctx.run_command(&jstr(&body, "cmd")).await;
+    let mut out = Map::new();
+    out.insert("ok".into(), json!(true));
+    if let Some(obj) = result.as_object() {
+        for (k, v) in obj {
+            out.insert(k.clone(), v.clone());
+        }
+    }
+    Json(Value::Object(out))
+}
+
+async fn api_hook(State(ctx): State<Arc<RemoteCtx>>, Json(body): Json<Value>) -> Json<Value> {
+    let res = ctx.handle_hook(&body).await;
+    let mut out = Map::new();
+    out.insert("ok".into(), json!(true));
+    if let Some(obj) = res.as_object() {
+        for (k, v) in obj {
+            out.insert(k.clone(), v.clone());
+        }
+    }
+    Json(Value::Object(out))
+}
+
+async fn api_events(
+    State(ctx): State<Arc<RemoteCtx>>,
+) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    let rx = ctx.tx.subscribe();
+    let stream = futures_util::stream::unfold(rx, |mut rx| async move {
+        loop {
+            match rx.recv().await {
+                Ok((event, data)) => {
+                    let ev = Event::default().event(event).data(data);
+                    return Some((Ok::<Event, Infallible>(ev), rx));
+                }
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Closed) => return None,
+            }
+        }
+    });
+    Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(25)))
+}
+
+async fn fallback() -> Response {
+    (
+        StatusCode::OK,
+        Json(json!({ "ok": false, "error": "没有这个接口" })),
+    )
+        .into_response()
+}
+
+/* ------------------------------------------------------------------ */
+/* 启动 / 停止                                                         */
+/* ------------------------------------------------------------------ */
+
+pub fn start_server(
+    port: u16,
+    host: String,
+    manager: Arc<Mutex<SessionManager>>,
+    store: Arc<Store>,
+    app: tauri::AppHandle,
+) -> Result<(Arc<RemoteCtx>, RemoteRuntime), String> {
+    let (tx, _rx) = broadcast::channel::<(String, String)>(512);
+    let ctx = Arc::new(RemoteCtx {
+        manager,
+        store,
+        tx,
+        app,
+        last_command: Mutex::new(String::new()),
+        ntfy_cursor: Mutex::new(None),
+    });
+
+    let addr = format!("{}:{}", host, port);
+    let std_listener = std::net::TcpListener::bind(&addr).map_err(|e| format!("bind {} 失败：{}", addr, e))?;
+    let _ = std_listener.set_nonblocking(true);
+    println!("[agenthub] 手机联动服务已启动: http://{}:{}", host, port);
+
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+    let (stop_watch_tx, _stop_rx) = watch::channel(false);
+
+    let router = Router::new()
+        .route("/", get(panel))
+        .route("/index.html", get(panel))
+        .route("/api/sessions", get(api_sessions))
+        .route("/api/sessions/start", post(api_sessions_start))
+        .route("/api/sessions/{id}", get(api_session_detail))
+        .route("/api/sessions/{id}/input", post(api_session_input))
+        .route("/api/sessions/{id}/stop", post(api_session_stop))
+        .route("/api/command", post(api_command))
+        .route("/api/hook", post(api_hook))
+        .route("/api/events", get(api_events))
+        .fallback(fallback)
+        .layer(tower_http::cors::CorsLayer::permissive())
+        .with_state(ctx.clone());
+
+    tauri::async_runtime::spawn(async move {
+        let listener = match tokio::net::TcpListener::from_std(std_listener) {
+            Ok(l) => l,
+            Err(err) => {
+                eprintln!("[agenthub] 手机联动服务启动失败: {err}");
+                return;
+            }
+        };
+        let _ = axum::serve(listener, router)
+            .with_graceful_shutdown(async move {
+                let _ = shutdown_rx.await;
+            })
+            .await;
+    });
+
+    // ntfy 入站轮询（手机 ntfy App 往 topic 发消息 → 当命令执行）
+    {
+        let cfg = ctx.mobile_cfg();
+        let enabled = cfg.get("enabled").map(truthy).unwrap_or(false);
+        let channel = jstr_or(&cfg, "channel", "ntfy");
+        let topic = jstr(&cfg, "topic");
+        if enabled && channel == "ntfy" && !topic.is_empty() {
+            let server = jstr(&cfg, "server");
+            let base = if server.is_empty() {
+                "https://ntfy.sh".to_string()
+            } else {
+                server.trim_end_matches('/').to_string()
+            };
+            let url = format!("{}/{}/json?poll=1&since=10m", base, topic);
+            let token = jstr(&cfg, "token");
+            let ctx2 = ctx.clone();
+            let mut stop_rx = stop_watch_tx.subscribe();
+            tauri::async_runtime::spawn(async move {
+                // 第一次 4 秒后，之后每 12 秒
+                if tokio::time::timeout(Duration::from_secs(4), stop_rx.changed())
+                    .await
+                    .is_ok()
+                {
+                    return;
+                }
+                loop {
+                    ntfy_tick(&ctx2, &url, &token).await;
+                    tokio::select! {
+                        _ = tokio::time::sleep(Duration::from_secs(12)) => {}
+                        _ = stop_rx.changed() => break,
+                    }
+                }
+            });
+        }
+    }
+
+    Ok((
+        ctx,
+        RemoteRuntime {
+            shutdown: Some(shutdown_tx),
+            stop_watch: stop_watch_tx,
+        },
+    ))
+}
+
+async fn ntfy_tick(ctx: &Arc<RemoteCtx>, url: &str, token: &str) {
+    let client = match reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+    {
+        Ok(c) => c,
+        Err(_) => return,
+    };
+    let mut req = client.get(url);
+    if !token.is_empty() {
+        req = req.header("Authorization", format!("Bearer {}", token));
+    }
+    let Ok(res) = req.send().await else { return };
+    if !res.status().is_success() {
+        return;
+    }
+    let Ok(text) = res.text().await else { return };
+    for line in text.split('\n') {
+        if !line.starts_with('{') {
+            continue;
+        }
+        let Ok(ev) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if ev.get("event").and_then(|v| v.as_str()) != Some("message") {
+            continue;
+        }
+        let id = ev
+            .get("id")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string())
+            .filter(|s| !s.is_empty());
+        {
+            let mut cursor = ctx.ntfy_cursor.lock().unwrap();
+            if let (Some(ev_id), Some(cur)) = (&id, cursor.as_ref()) {
+                if ev_id <= cur {
+                    continue;
+                }
+            }
+            if let Some(ev_id) = id {
+                *cursor = Some(ev_id);
+            }
+        }
+        let msg = ev
+            .get("message")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if msg.is_empty() {
+            continue;
+        }
+        println!("[agenthub] 收到手机命令: {}", msg);
+        let _ = ctx.run_command(&msg).await;
+    }
+}

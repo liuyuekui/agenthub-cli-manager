@@ -1,6 +1,8 @@
 # AgentHub
 
 [![Electron](https://img.shields.io/badge/Electron-45-47848F?style=flat-square&logo=electron)](https://www.electronjs.org/)
+[![Tauri](https://img.shields.io/badge/Tauri-2-24C8DB?style=flat-square&logo=tauri)](https://tauri.app/)
+[![Rust](https://img.shields.io/badge/Rust-backend-DEA584?style=flat-square&logo=rust)](https://www.rust-lang.org/)
 [![xterm.js](https://img.shields.io/badge/xterm.js-5.5-000000?style=flat-square)](https://xtermjs.org/)
 [![Node](https://img.shields.io/badge/node-%3E%3D18-5FA04E?style=flat-square&logo=node.js)](https://nodejs.org/)
 [![License](https://img.shields.io/badge/license-MIT-yellow.svg)](LICENSE)
@@ -36,6 +38,20 @@ Electron 运行时拉不下来时会自动从镜像站下载）。
 > 真要手动装的话：把 `electron-v45.6.1-win32-x64.zip` 解压到
 > `subproject/electron_app/node_modules/electron/dist/`，
 > 再把 `node_modules/electron/path.txt` 写成 `electron.exe`（**末尾不要留换行**）。
+
+### 另一套实现：Tauri 2 + Rust 后端
+
+`subproject/tauri_app` 是同一套界面的 **Tauri 2** 实现：Electron 主进程逻辑（`src/*.js`）全部用 Rust 重写
+（`subproject/tauri_app/src-tauri/src/*.rs`），渲染层（xterm.js + 原生 HTML/CSS/JS）原样复用，
+只把 `preload.js` 换成 `renderer/tauri-api.js`（Tauri invoke 桥，接口完全一致）。
+两套实现共用同一个 `%APPDATA%\AgentHub\` 数据目录（`agenthub.json` / `sessions.json`）。
+
+```powershell
+cargo build --release --manifest-path subproject/tauri_app/src-tauri/Cargo.toml
+# 产物：subproject/tauri_app/src-tauri/target/release/agenthub.exe
+```
+
+详细架构、Electron ↔ Tauri 模块对应表与自测脚本见 [subproject/tauri_app/README.md](subproject/tauri_app/README.md)。
 
 ### 固定到任务栏，点图标直接启动
 
@@ -180,15 +196,20 @@ agenthub/
 │  ├─ design.md               设计说明（架构、每个坑是怎么填的）
 │  └─ mobile.md               iPhone 联动方案
 ├─ subproject/
-│  └─ electron_app/           ← 应用本体
-│     ├─ main.js              主进程：窗口、IPC、事件转发
-│     ├─ preload.js           受限 API（contextBridge）
-│     ├─ src/                 会话管理 / 命令拼装 / 对话历史 / 持久化（CommonJS）
-│     ├─ renderer/            界面（原生 ES Module + 手写 CSS）
-│     ├─ build/               应用图标
-│     ├─ input/               配置与素材（默认值、快捷键说明）
-│     └─ output/              构建脚本、测试脚本、截图、打包产物
-├─ package.json               根目录快捷脚本（setup / start / dist / check）
+│  ├─ electron_app/           ← Electron 版（JavaScript 主进程 + 原生前端）
+│  │  ├─ main.js              主进程：窗口、IPC、事件转发
+│  │  ├─ preload.js           受限 API（contextBridge）
+│  │  ├─ src/                 会话管理 / 命令拼装 / 对话历史 / 持久化（CommonJS）
+│  │  ├─ renderer/            界面（原生 ES Module + 手写 CSS）
+│  │  ├─ build/               应用图标
+│  │  ├─ input/               配置与素材（默认值、快捷键说明）
+│  │  └─ output/              构建脚本、测试脚本、截图、打包产物
+│  └─ tauri_app/              ← Tauri 2 版（Rust 后端，界面复用）
+│     ├─ renderer/            前端（复用 Electron 版 + tauri-api.js 桥 + xterm.js）
+│     ├─ src-tauri/           Rust 后端（main/store/sessions/commands/remote/…）
+│     ├─ input/               说明
+│     └─ output/              端到端自测脚本 run-e2e.ps1 / test-e2e.mjs
+├─ package.json               根目录快捷脚本（setup / start / dist / check / tauri:*）
 ├─ run.bat                    Windows 一键启动
 ├─ config.yaml                项目元信息
 ├─ CHANGELOG.md
@@ -204,8 +225,13 @@ agenthub/
 ## 开发
 
 ```bash
-npm run check     # 语法检查（CommonJS + ES Module 都查）
+npm run check     # 语法检查（Electron 版 + Tauri 版渲染层）
 npm run dist      # 打包（electron-builder → subproject/electron_app/output/dist）
+
+# Tauri（Rust 后端）版
+cargo check --manifest-path subproject/tauri_app/src-tauri/Cargo.toml
+cargo build --release --manifest-path subproject/tauri_app/src-tauri/Cargo.toml
+powershell -ExecutionPolicy Bypass -File subproject\tauri_app\output\run-e2e.ps1   # 端到端自测
 ```
 
 主进程是 CommonJS，渲染进程是 ES Module —— 别混着写。

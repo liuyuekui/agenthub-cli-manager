@@ -19,4 +19,21 @@ jobs:
           node-version: '20'
 
       - name: 检查所有 JS 文件的语法（CommonJS + ES Module）
-        run: node subproject/electron_app/output/check-syntax.mjs subproject/electron_app
+        run: |
+          node subproject/electron_app/output/check-syntax.mjs subproject/electron_app
+          node subproject/electron_app/output/check-syntax.mjs subproject/tauri_app/renderer
+
+  rust:
+    name: Rust 后端编译检查（Tauri）
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: subproject/tauri_app/src-tauri
+
+      - name: cargo check（Tauri 2 后端）
+        run: cargo check --locked --manifest-path subproject/tauri_app/src-tauri/Cargo.toml

@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>AgentHub</title>
+<link rel="stylesheet" href="vendor/xterm.css">
+<link rel="stylesheet" href="styles/theme.css">
+</head>
+<body>
+<div id="app">
+  <!-- 开屏动画 -->
+  <div class="splash" id="splash">
+    <div class="splash-inner">
+      <div class="splash-mark" id="splash-mark"></div>
+      <div class="splash-name">AgentHub</div>
+      <div class="splash-sub">MULTI-SESSION CLI ORCHESTRATOR</div>
+      <div class="splash-track"><i></i></div>
+    </div>
+  </div>
+  <!-- 标题栏 -->
+  <header class="titlebar">
+    <div class="brand"><span class="logo" id="brand-logo"></span><span>AgentHub</span><span class="sub">多会话 AI CLI 管理器</span></div>
+    <div class="spacer"></div>
+    <div class="actions">
+      <button class="btn primary" id="btn-new"><span data-icon="plus"></span>新建会话</button>
+      <button class="btn" id="btn-add-project"><span data-icon="folder"></span>打开目录</button>
+      <button class="btn icon" id="btn-settings" title="设置"><span data-icon="settings"></span></button>
+    </div>
+  </header>
+  <div class="body">
+    <!-- 活动栏 -->
+    <nav class="activity">
+      <button class="act active" data-view="sessions" title="会话"><span data-icon="sessions"></span></button>
+      <button class="act" data-view="projects" title="工程目录"><span data-icon="projects"></span></button>
+      <button class="act" data-view="timeline" title="时间线"><span data-icon="timeline"></span></button>
+      <button class="act" data-view="suppliers" title="模型供应商"><span data-icon="suppliers"></span></button>
+      <button class="act" data-view="usage" title="API 用量"><span data-icon="usage"></span></button>
+      <div class="spacer"></div>
+      <button class="act" data-view="about" title="关于"><span data-icon="about"></span></button>
+    </nav>
+    <!-- 侧边栏 -->
+    <aside class="sidebar">
+      <div class="sidebar-head"><span id="sidebar-title">会话</span><span class="count" id="sidebar-count">0</span></div>
+      <div class="sidebar-list" id="sidebar-list"></div>
+    </aside>
+    <!-- 主区域 -->
+    <main class="main">
+      <div class="session-head" id="session-head"></div>
+      <div class="tabs" id="tabs">
+        <button class="tab active" data-tab="terminal">终端</button>
+        <button class="tab" data-tab="overview">概览</button>
+        <button class="tab" data-tab="chat">对话</button>
+        <button class="tab" data-tab="notes">备注</button>
+        <div class="spacer"></div>
+        <span class="pill" id="head-pill" style="display:none"><span class="dot"></span><span></span></span>
+      </div>
+      <div class="panels">
+        <div class="panel term active" data-panel="terminal">
+          <div class="term-wrap" id="term-wrap"></div>
+        </div>
+        <div class="panel" data-panel="overview"><div class="ov" id="ov"></div></div>
+        <div class="panel" data-panel="chat"><div class="chat" id="chat"></div></div>
+        <div class="panel" data-panel="notes">
+          <div class="notes">
+            <textarea id="notes-input" placeholder="给这个会话写点备注…（自动保存）"></textarea>
+            <div class="saved" id="notes-saved"></div>
+          </div>
+        </div>
+      </div>
+    </main>
+  </div>
+  <!-- 状态栏 -->
+  <footer class="statusbar">
+    <span class="sb"><span class="dot ok" id="sb-dot"></span><span id="sb-sessions">0 个会话</span></span>
+    <span class="sb mono" id="sb-tool">—</span>
+    <span class="sb mono" id="sb-cwd">—</span>
+    <span class="spacer"></span>
+    <span class="sb" id="sb-ime"><span class="dot ime"></span><span>输入法就绪</span></span>
+    <span class="sb mono" id="sb-clock">--:--</span>
+  </footer>
+</div>
+<!-- 新建会话 / 设置 弹窗 -->
+<div class="mask" id="mask">
+  <div class="dialog" id="dialog">
+    <h2 id="dlg-title">新建会话</h2>
+    <div class="sub" id="dlg-sub">在同一目录下并行启动一个 CLI 会话</div>
+    <div class="form" id="dlg-form"></div>
+    <div class="foot">
+      <button class="btn" id="dlg-cancel">取消</button>
+      <button class="btn primary" id="dlg-ok">创建</button>
+    </div>
+  </div>
+</div>
+<div class="toast" id="toast"></div>
+<script src="vendor/xterm.js"></script>
+<script src="vendor/addon-fit.js"></script>
+<script src="vendor/addon-web-links.js"></script>
+<script src="tauri-api.js"></script>
+<script type="module" src="app/main.js"></script>
+</body>
+</html>

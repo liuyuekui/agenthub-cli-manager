@@ -1,0 +1,144 @@
+/* AgentHub Tauri bridge —— 暴露与 Electron preload.js 相同的 window.api 接口。
+ * 渲染层代码（renderer/app/*.js）无需改动，只把 ipcRenderer.invoke 换成 Tauri invoke。 */
+(function () {
+  'use strict';
+  const T = window.__TAURI__ || {};
+  const core = T.core || {};
+  const invoke = (cmd, req) => core.invoke(cmd, { req: req === undefined ? null : req });
+
+  const listen = (event, cb) => {
+    let unlisten = null;
+    let cancelled = false;
+    if (!T.event || typeof T.event.listen !== 'function') return () => {};
+    T.event
+      .listen(event, (e) => {
+        try { cb(e.payload); } catch (err) { console.error('[tauri-api] listener error', err); }
+      })
+      .then((fn) => {
+        if (cancelled) { try { fn(); } catch (_) { /* ignore */ } }
+        else unlisten = fn;
+      })
+      .catch((err) => console.error('[tauri-api] listen failed:', event, err));
+    return () => {
+      cancelled = true;
+      if (unlisten) { try { unlisten(); } catch (_) { /* ignore */ } unlisten = null; }
+    };
+  };
+
+  window.api = {
+    info: () => invoke('app_info', null),
+
+    sessions: {
+      list: () => invoke('sessions_list', null),
+      snapshot: (id) => invoke('sessions_snapshot', id),
+      resume: (id, opts) => invoke('sessions_resume', Object.assign({ id }, opts || {})),
+      start: (payload) => invoke('sessions_start', payload),
+      stop: (id) => invoke('sessions_stop', id),
+      remove: (id) => invoke('sessions_remove', id),
+      write: (id, data) => invoke('sessions_write', { id, data }),
+      resize: (id, cols, rows) => invoke('sessions_resize', { id, cols, rows }),
+      note: (id, note, cwd) => invoke('sessions_note', { id, note, cwd }),
+      setModel: (id, payload) => invoke('sessions_set_model', Object.assign({ id }, payload || {})),
+      history: (payload) => invoke('sessions_history', payload || {}),
+      openExternal: (session) => invoke('sessions_open_external', session),
+      openConsole: (url) => invoke('sessions_open_console', url),
+      onEvent: (cb) => listen('session:event', cb),
+    },
+
+    dialog: {
+      pickDir: () => invoke('dialog_pick_dir', null),
+    },
+
+    shell: {
+      openPath: (p) => invoke('shell_open_path', p),
+      showItem: (p) => invoke('shell_show_item', p),
+    },
+
+    settings: {
+      get: () => invoke('settings_get', null),
+      save: (patch) => invoke('settings_save', patch),
+    },
+
+    providers: {
+      list: () => invoke('providers_list', null),
+      active: () => invoke('providers_active', null),
+      setActive: (id) => invoke('providers_set_active', id),
+    },
+
+    suppliers: {
+      list: () => invoke('suppliers_list', null),
+      active: () => invoke('suppliers_active', null),
+      setActive: (id) => invoke('suppliers_set_active', id),
+      upsert: (s) => invoke('suppliers_upsert', s),
+      remove: (id) => invoke('suppliers_remove', id),
+    },
+
+    clipboard: {
+      read: () => invoke('clipboard_read', null),
+      write: (text) => invoke('clipboard_write', text),
+    },
+
+    notify: {
+      test: (payload) => invoke('notify_test', payload || {}),
+    },
+
+    push: {
+      set: (sessionId, on) => invoke('push_set', { sessionId, on }),
+      list: () => invoke('push_list', null),
+      onResult: (cb) => listen('push:result', cb),
+    },
+
+    quota: {
+      fetch: (supplierId) => invoke('quota_fetch', supplierId || ''),
+    },
+
+    usage: {
+      scan: (days) => invoke('usage_scan', days || 30),
+      get: () => invoke('usage_get', null),
+      reset: () => invoke('usage_reset', null),
+    },
+
+    templates: {
+      list: () => invoke('templates_list', null),
+    },
+
+    pins: {
+      list: () => invoke('pins_list', null),
+      add: (spec) => invoke('pins_add', spec),
+      remove: (id) => invoke('pins_remove', id),
+    },
+
+    migrate: {
+      scan: (root) => invoke('migrate_scan', root || null),
+      suppliers: (file) => invoke('migrate_suppliers', file || null),
+      apply: (payload) => invoke('migrate_apply', payload),
+    },
+
+    projects: {
+      list: () => invoke('projects_list', null),
+      add: (dir) => invoke('projects_add', dir),
+      remove: (dir) => invoke('projects_remove', dir),
+    },
+  };
+
+  // window.open('http://...') → 用系统浏览器打开（设置里「打开手机控制台」会用到）
+  const origOpen = typeof window.open === 'function' ? window.open.bind(window) : null;
+  window.open = function (url) {
+    if (typeof url === 'string' && /^https?:\/\//i.test(url)) {
+      invoke('sessions_open_console', url);
+      return null;
+    }
+    return origOpen ? origOpen.apply(window, arguments) : null;
+  };
+
+  // 页面里的外链（对话记录 / 概览里的链接）也走系统浏览器
+  document.addEventListener('click', (e) => {
+    const target = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+    if (!target) return;
+    const href = target.getAttribute('href') || '';
+    if (/^https?:\/\//i.test(href)) {
+      e.preventDefault();
+      invoke('sessions_open_console', href);
+    }
+  });
+})();
