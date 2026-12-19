@@ -694,6 +694,9 @@ fn main() {
             if let tauri::RunEvent::Exit = event {
                 if let Some(state) = app_handle.try_state::<AppState>() {
                     if let Ok(mut m) = state.manager.lock() {
+                        // 退出前先落一次盘：会话列表和终端输出都要留住，
+                        // 不然重开 App 就只剩一个空会话
+                        m.save_now();
                         m.kill_all();
                     }
                 }

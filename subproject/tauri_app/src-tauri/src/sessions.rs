@@ -63,6 +63,8 @@ pub struct SessionManager {
     save_file: Option<PathBuf>,
     sessions: Vec<Session>,
     self_ref: Weak<Mutex<SessionManager>>,
+    /// 会话输出变了（还没落盘）
+    dirty: bool,
 }
 
 fn fs_exists(p: &str) -> bool {
@@ -169,13 +171,31 @@ impl SessionManager {
             save_file,
             sessions: Vec::new(),
             self_ref: Weak::new(),
+            dirty: false,
         };
         mgr.load_saved();
         mgr
     }
 
     pub fn bind_self(&mut self, weak: Weak<Mutex<SessionManager>>) {
-        self.self_ref = weak;
+        self.self_ref = weak.clone();
+        // 会话输出是边跑边长的，不定时落盘的话，重开 App 之后终端里是空的
+        // （只有「对话」页签还能从 CLI 自己的 transcript 里读到之前聊了什么）。
+        // Electron 版是每次输出后 800ms 防抖存一次，这里用 2 秒的轮询，
+        // 不然每次输出都写一次磁盘太频繁。
+        thread::spawn(move || loop {
+            thread::sleep(Duration::from_secs(2));
+            let Some(arc) = weak.upgrade() else { break; };
+            let mut m = match arc.lock() {
+                Ok(g) => g,
+                Err(_) => break,
+            };
+            if !m.dirty {
+                continue;
+            }
+            m.dirty = false;
+            m.save_now();
+        });
     }
 
     fn load_saved(&mut self) {
@@ -230,7 +250,7 @@ impl SessionManager {
         }
     }
 
-    fn save_now(&self) {
+    pub fn save_now(&self) {
         let Some(file) = &self.save_file else { return };
         let mut list: Vec<Value> = Vec::new();
         for s in &self.sessions {
@@ -525,20 +545,24 @@ impl SessionManager {
                             let Some(arc) = weak.upgrade() else { break };
                             let (sink, evt) = {
                                 let mut m = arc.lock().unwrap();
-                                let Some(s) = m
-                                    .sessions
-                                    .iter_mut()
-                                    .find(|s| s.id == sid && s.gen == gen)
-                                else {
-                                    break;
+                                let (sink, evt) = {
+                                    let Some(s) = m
+                                        .sessions
+                                        .iter_mut()
+                                        .find(|s| s.id == sid && s.gen == gen)
+                                    else {
+                                        break;
+                                    };
+                                    s.last_activity_at = now_ms();
+                                    s.output = append_output(&s.output, &data);
+                                    (
+                                        m.sink.clone(),
+                                        json!({ "type": "data", "id": sid, "data": data }),
+                                    )
                                 };
-                                s.last_activity_at = now_ms();
-                                s.output = append_output(&s.output, &data);
-                                let sink = m.sink.clone();
-                                (
-                                    sink,
-                                    json!({ "type": "data", "id": sid, "data": data }),
-                                )
+                                // 输出变了：标个脏，后台线程会定时落盘
+                                m.dirty = true;
+                                (sink, evt)
                             };
                             sink(evt);
                         }

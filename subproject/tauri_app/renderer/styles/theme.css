@@ -392,9 +392,7 @@ button, input, select, textarea { font-family: inherit; font-size: inherit; colo
   border-radius: 50%;
   background: var(--fg-3);
 }
-.item .dot.running { background: var(--ok); box-shadow: 0 0 0 3px rgba(63, 185, 80, .16); }
-.item .dot.exited { background: var(--fg-3); }
-.item .dot.starting { background: var(--warn); }
+
 .item .body-txt { min-width: 0; flex: 1; }
 .item .t1 {
   display: block;
@@ -1236,3 +1234,237 @@ button, input, select, textarea { font-family: inherit; font-size: inherit; colo
 }
 .push-btn.big:hover { opacity: 1; }
 .push-btn.big.on { border-color: rgba(227, 179, 65, .5); background: rgba(227, 179, 65, .12); }
+
+/* ==================================================================
+   动效层：状态呼吸 / 未读角标 / 失焦变暗 / 入场退场 / 骨架屏 / 数字滚动
+   ================================================================== */
+
+/* ==================================================================
+   动效层（新增）
+   —— 状态呼吸、未读角标、失焦变暗、入场/退场、骨架屏、数字滚动
+   ================================================================== */
+
+/* ---- 运行中的状态点：呼吸 ---- */
+@keyframes breathe {
+  0%, 100% { box-shadow: 0 0 0 3px rgba(63, 185, 80, .18); }
+  50%      { box-shadow: 0 0 0 6px rgba(63, 185, 80, .03); }
+}
+.item .dot.running {
+  background: var(--ok);
+  box-shadow: 0 0 0 3px rgba(63, 185, 80, .16);
+  animation: breathe 2.4s ease-in-out infinite;
+}
+.item .dot.exited { background: var(--fg-3); }
+.item .dot.starting {
+  background: var(--warn);
+  animation: breathe 1.2s ease-in-out infinite;
+}
+
+/* ---- 未读输出：角标 + 行高亮 ---- */
+.item.unread { background: rgba(79, 140, 255, .07); }
+.item.unread .t1-name { color: #fff; }
+.item.unread::after {
+  content: "";
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  width: 6px; height: 6px;
+  margin-top: -3px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 3px rgba(79, 140, 255, .18);
+  animation: breathe 1.8s ease-in-out infinite;
+  pointer-events: none;
+}
+.item.unread .push-btn,
+.item.unread .badge { opacity: 0; }
+
+/* ---- 侧栏行入场 / 退场 ---- */
+@keyframes row-in {
+  from { opacity: 0; transform: translateX(-6px); }
+  to   { opacity: 1; transform: none; }
+}
+@keyframes row-out {
+  from { opacity: 1; transform: none; }
+  to   { opacity: 0; transform: translateX(6px); }
+}
+.item.enter, .group-label.enter { animation: row-in .2s var(--ease); }
+.item.leave, .group-label.leave { animation: row-out .2s var(--ease) forwards; }
+
+/* ---- 面板切换：淡入 + 轻微上移 ---- */
+.panel {
+  transform: translateY(6px) scale(.995);
+  transition: opacity .18s var(--ease), transform .18s var(--ease);
+}
+.panel.active { transform: none; }
+
+/* ---- 终端失焦变暗（非当前会话的终端） ---- */
+.term-host { opacity: .5; transition: opacity .22s var(--ease); }
+.term-host.focused { opacity: 1; }
+
+/* ---- 数字滚动 ---- */
+.counting { color: var(--accent-hi); }
+
+/* ---- 骨架屏 ---- */
+@keyframes shimmer {
+  0%   { background-position: 120% 0; }
+  100% { background-position: -20% 0; }
+}
+.skeleton {
+  border-radius: var(--radius-s);
+  background: linear-gradient(90deg,
+    var(--bg-2) 25%, var(--bg-3) 37%, var(--bg-2) 63%);
+  background-size: 400% 100%;
+  animation: shimmer 1.4s ease-in-out infinite;
+}
+.skeleton-row { height: 14px; margin-bottom: 8px; }
+
+/* ---- 命令面板（Ctrl+K） ---- */
+.palette-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding-top: 12vh;
+  background: rgba(4, 6, 10, .55);
+  backdrop-filter: blur(3px);
+  animation: fade-in .12s var(--ease);
+}
+.palette {
+  width: min(620px, 92vw);
+  border: 1px solid var(--line-2);
+  border-radius: var(--radius-l);
+  background: var(--bg-2);
+  box-shadow: var(--shadow-2);
+  overflow: hidden;
+  animation: pop .16s var(--ease);
+}
+.palette > input {
+  width: 100%;
+  padding: 13px 16px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  background: transparent;
+  color: var(--fg-0);
+  font-size: 13.5px;
+  outline: none;
+}
+.palette > input::placeholder { color: var(--fg-3); }
+.palette-list {
+  max-height: 46vh;
+  overflow: auto;
+  padding: 5px;
+}
+.palette-item {
+  display: flex;
+  align-items: baseline;
+  gap: 9px;
+  width: 100%;
+  padding: 7px 11px;
+  border: 0;
+  border-radius: var(--radius-s);
+  background: transparent;
+  color: var(--fg-1);
+  text-align: left;
+  cursor: pointer;
+  transition: background .1s var(--ease);
+}
+.palette-item.active { background: var(--accent-bg); }
+.palette-item .pi-title { color: var(--fg-0); font-size: 13px; }
+.palette-item .pi-sub {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg-3);
+  font-size: 11.5px;
+}
+.palette-item .pi-hint {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--bg-3);
+  color: var(--fg-2);
+  font-size: 10.5px;
+}
+.palette-empty {
+  padding: 18px;
+  color: var(--fg-3);
+  font-size: 12.5px;
+  text-align: center;
+}
+
+/* ---- 终端内搜索框 ---- */
+.term-search {
+  position: absolute;
+  right: 18px;
+  top: 14px;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--radius);
+  background: var(--bg-4);
+  box-shadow: var(--shadow-2);
+  animation: pop .14s var(--ease);
+}
+.term-search input {
+  width: 220px;
+  padding: 3px 7px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--radius-s);
+  background: var(--bg-2);
+  color: var(--fg-0);
+  font-size: 12px;
+  outline: none;
+}
+.term-search input:focus { border-color: var(--accent-line); }
+.term-search .ts-count {
+  min-width: 58px;
+  color: var(--fg-2);
+  font-size: 11px;
+  font-family: var(--mono);
+}
+.term-search .ts-btn {
+  width: 22px; height: 22px;
+  display: grid; place-items: center;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius-s);
+  background: transparent;
+  color: var(--fg-2);
+  font-size: 12px;
+  cursor: pointer;
+  transition: background .12s var(--ease), color .12s var(--ease);
+}
+.term-search .ts-btn:hover { background: var(--bg-3); color: var(--fg-0); }
+
+/* ---- 焦点环：键盘用户要看得见 ---- */
+.item:focus-visible,
+.btn:focus-visible,
+.launch-btn:focus-visible,
+.win-btn:focus-visible,
+.pin-btn:focus-visible,
+.activity .act:focus-visible,
+.tabs .tab:focus-visible {
+  outline: 2px solid var(--accent-line);
+  outline-offset: -1px;
+}
+
+/* ---- 尊重系统「减少动态效果」设置 ---- */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important;
+    scroll-behavior: auto !important;
+  }
+  .item .dot.running,
+  .item.unread::after { animation: none; }
+  .item .dot.running { box-shadow: 0 0 0 3px rgba(63, 185, 80, .18); }
+}
