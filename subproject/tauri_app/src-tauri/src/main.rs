@@ -2,6 +2,7 @@
 
 mod commands;
 mod history;
+mod lockutil;
 mod migrate;
 mod notify;
 mod quota;
@@ -16,6 +17,7 @@ use serde_json::{json, Map, Value};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager, State};
+use lockutil::*;
 use util::*;
 
 pub struct AppState {
@@ -35,11 +37,57 @@ fn data_dir() -> PathBuf {
     home_dir().join(".config").join("AgentHub")
 }
 
+/**
+ * 崩溃要能查。
+ *
+ * Rust 默认的 panic 信息只往 stderr 打 —— 但这是 GUI 程序（windows_subsystem="windows"），
+ * 没有控制台就等于什么都看不到，用户只看到「窗口闪一下就没了」。
+ * 这里装一个 panic hook：把 panic 原因 + 线程名写到
+ * `%APPDATA%\AgentHub\agenthub.log`，并在界面上弹一条提示。
+ */
+fn install_panic_hook(app: tauri::AppHandle) {
+    let log_path = data_dir().join("agenthub.log");
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let msg = format!(
+            "[{}] panic: {}\n{}",
+            now_ms(),
+            info.payload()
+                .downcast_ref::<&str>()
+                .map(|s| (*s).to_string())
+                .or_else(|| info.payload().downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "(未知)".to_string()),
+            info.location()
+                .map(|l| format!("  at {}:{}:{}", l.file(), l.line(), l.column()))
+                .unwrap_or_default(),
+        );
+        let _ = std::fs::create_dir_all(log_path.parent().unwrap_or(&data_dir()));
+        // 追加写，保留历史
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&log_path)
+        {
+            use std::io::Write;
+            let _ = writeln!(f, "{msg}");
+        }
+        default_hook(info);
+        // 界面提示：让用户知道出事了，而不是「闪退」
+        let _ = app.emit(
+            "panic",
+            json!({
+                "message": msg.lines().next().unwrap_or("panic"),
+                "log": log_path.to_string_lossy()
+            }),
+        );
+    }));
+}
+
 fn start_remote(state: &AppState) {
-    if let Some(mut rt) = state.remote.lock().unwrap().take() {
+    if let Some(mut rt) = lock_safe(&state.remote).take() {
         rt.stop();
     }
-    *state.remote_ctx.lock().unwrap() = None;
+    *lock_safe(&state.remote_ctx) = None;
 
     let settings = state.store.get_settings();
     let cfg = settings.get("mobile").cloned().unwrap_or_else(|| json!({}));
@@ -58,10 +106,18 @@ fn start_remote(state: &AppState) {
         state.app.clone(),
     ) {
         Ok((ctx, rt)) => {
-            *state.remote_ctx.lock().unwrap() = Some(ctx);
-            *state.remote.lock().unwrap() = Some(rt);
+            *lock_safe(&state.remote_ctx) = Some(ctx);
+            *lock_safe(&state.remote) = Some(rt);
         }
-        Err(err) => eprintln!("[agenthub] 手机联动服务启动失败: {err}"),
+        Err(err) => {
+            // 端口被占（比如另一个 AgentHub 实例还在跑）不该让整个应用崩掉：
+            // 手机联动服务只是附加功能，关掉它，应用照常用。
+            eprintln!("[agenthub] 手机联动服务启动失败（不影响主功能）: {err}");
+            let _ = state.app.emit(
+                "remote:disabled",
+                json!({ "reason": err, "port": port }),
+            );
+        }
     }
 }
 
@@ -85,14 +141,14 @@ fn app_info(_state: State<'_, AppState>) -> Value {
 
 #[tauri::command]
 fn sessions_list(state: State<'_, AppState>) -> Value {
-    let m = state.manager.lock().unwrap();
+    let m = lock_safe(&state.manager);
     m.list()
 }
 
 #[tauri::command]
 fn sessions_snapshot(state: State<'_, AppState>, req: Value) -> Value {
     let id = req.as_str().unwrap_or("");
-    let m = state.manager.lock().unwrap();
+    let m = lock_safe(&state.manager);
     json!(m.snapshot(id))
 }
 
@@ -101,27 +157,27 @@ fn sessions_resume(state: State<'_, AppState>, req: Value) -> Result<Value, Stri
     let id = jstr(&req, "id");
     let supplier_id = req.get("supplierId").and_then(|v| v.as_str()).map(|s| s.to_string());
     let model = req.get("model").and_then(|v| v.as_str()).map(|s| s.to_string());
-    let mut m = state.manager.lock().unwrap();
+    let mut m = lock_safe(&state.manager);
     m.resume(&id, supplier_id.as_deref(), model.as_deref())
 }
 
 #[tauri::command]
 fn sessions_start(state: State<'_, AppState>, req: Value) -> Result<Value, String> {
-    let mut m = state.manager.lock().unwrap();
+    let mut m = lock_safe(&state.manager);
     m.start(&req)
 }
 
 #[tauri::command]
 fn sessions_stop(state: State<'_, AppState>, req: Value) -> Value {
     let id = req.as_str().unwrap_or("");
-    let mut m = state.manager.lock().unwrap();
+    let mut m = lock_safe(&state.manager);
     json!(m.stop(id))
 }
 
 #[tauri::command]
 fn sessions_remove(state: State<'_, AppState>, req: Value) -> Value {
     let id = req.as_str().unwrap_or("");
-    let mut m = state.manager.lock().unwrap();
+    let mut m = lock_safe(&state.manager);
     json!(m.remove(id))
 }
 
@@ -129,7 +185,7 @@ fn sessions_remove(state: State<'_, AppState>, req: Value) -> Value {
 fn sessions_write(state: State<'_, AppState>, req: Value) -> Value {
     let id = jstr(&req, "id");
     let data = jstr(&req, "data");
-    let mut m = state.manager.lock().unwrap();
+    let mut m = lock_safe(&state.manager);
     json!(m.write(&id, &data))
 }
 
@@ -138,7 +194,7 @@ fn sessions_resize(state: State<'_, AppState>, req: Value) -> Value {
     let id = jstr(&req, "id");
     let cols = req.get("cols").and_then(|v| v.as_u64()).unwrap_or(100) as u16;
     let rows = req.get("rows").and_then(|v| v.as_u64()).unwrap_or(30) as u16;
-    let mut m = state.manager.lock().unwrap();
+    let mut m = lock_safe(&state.manager);
     json!(m.resize(&id, cols, rows))
 }
 
@@ -149,7 +205,7 @@ fn sessions_note(state: State<'_, AppState>, req: Value) -> Value {
     let cwd = jstr(&req, "cwd");
     let text = state.store.set_note(&id, &note, &cwd);
     {
-        let mut m = state.manager.lock().unwrap();
+        let mut m = lock_safe(&state.manager);
         m.notify_note(&id);
     }
     json!(text)
@@ -160,7 +216,7 @@ fn sessions_set_model(state: State<'_, AppState>, req: Value) -> Value {
     let id = jstr(&req, "id");
     let supplier_id = jstr(&req, "supplierId");
     let model = jstr(&req, "model");
-    let mut m = state.manager.lock().unwrap();
+    let mut m = lock_safe(&state.manager);
     m.set_model(&id, &supplier_id, &model)
 }
 
@@ -343,7 +399,7 @@ fn push_set(state: State<'_, AppState>, req: Value) -> Value {
     let on = req.get("on").map(truthy).unwrap_or(false);
     let enabled = state.store.set_session_push(&session_id, on);
     {
-        let mut m = state.manager.lock().unwrap();
+        let mut m = lock_safe(&state.manager);
         m.notify_update(&session_id);
     }
     json!(enabled)
@@ -543,6 +599,8 @@ fn main() {
             let store = Arc::new(store::Store::new(&dir));
 
             let app_handle = app.handle().clone();
+            // 装 panic hook：崩了要能查（GUI 程序没 stderr，用户只看到「闪退」）
+            install_panic_hook(app_handle.clone());
             let remote_ctx: Arc<Mutex<Option<Arc<remote::RemoteCtx>>>> = Arc::new(Mutex::new(None));
 
             let sink: sessions::EventSink = {
@@ -550,7 +608,7 @@ fn main() {
                 let slot = remote_ctx.clone();
                 Arc::new(move |evt: Value| {
                     let _ = app_for_sink.emit("session:event", evt.clone());
-                    let ctx_opt = slot.lock().unwrap().clone();
+                    let ctx_opt = lock_safe(&slot).clone();
                     let Some(ctx) = ctx_opt else { return };
                     let kind = evt.get("type").and_then(|v| v.as_str()).unwrap_or("");
                     if kind == "data" {
@@ -598,7 +656,7 @@ fn main() {
                 Some(dir.join("sessions.json")),
             )));
             {
-                let mut m = manager.lock().unwrap();
+                let mut m = lock_safe(&manager);
                 m.bind_self(Arc::downgrade(&manager));
             }
 
@@ -629,7 +687,7 @@ fn main() {
                             dir
                         };
                         let res = {
-                            let mut m = mgr.lock().unwrap();
+                            let mut m = lock_safe(&mgr);
                             m.start(&json!({ "cwd": cwd, "tool": tool, "cols": 100, "rows": 30 }))
                         };
                         if let Err(err) = res {
@@ -689,11 +747,30 @@ fn main() {
             projects_remove
         ])
         .build(tauri::generate_context!())
-        .expect("error while building AgentHub")
+        .unwrap_or_else(|err| {
+            // 构建失败不要再 panic（GUI 程序 panic = 用户只看到「闪退」）：
+            // 记下原因，给出可读提示，然后安静退出。
+            let msg = format!("AgentHub 启动失败：{err}");
+            eprintln!("{msg}");
+            let log = data_dir().join("agenthub.log");
+            let _ = std::fs::create_dir_all(data_dir());
+            if let Ok(mut f) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&log)
+            {
+                use std::io::Write;
+                let _ = writeln!(f, "[{}] {msg}", now_ms());
+            }
+            std::process::exit(1);
+        })
         .run(|app_handle, event| {
             if let tauri::RunEvent::Exit = event {
                 if let Some(state) = app_handle.try_state::<AppState>() {
                     if let Ok(mut m) = state.manager.lock() {
+                        // 退出前先落一次盘：会话列表和终端输出都要留住，
+                        // 不然重开 App 就只剩一个空会话
+                        m.save_now();
                         m.kill_all();
                     }
                 }

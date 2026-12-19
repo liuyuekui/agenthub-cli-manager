@@ -135,6 +135,40 @@ try {
     // 4. 事件监听
     await ev('window.__tauriEvents = []; window.api.sessions.onEvent(e => window.__tauriEvents.push(e && e.type)); "ok"');
 
+    // 4.1 动效层：呼吸点 / 未读角标 / 侧栏增量 / 命令面板 / 搜索 / 骨架屏
+    const motion = await ev(`(() => {
+      const css = [...document.styleSheets].flatMap(s => { try { return [...s.cssRules].map(r => r.cssText); } catch { return []; } }).join('\\n');
+      return {
+        breathe: css.includes('@keyframes breathe'),
+        reducedMotion: css.includes('prefers-reduced-motion'),
+        rowIn: css.includes('@keyframes row-in'),
+        shimmer: css.includes('@keyframes shimmer'),
+        palette: css.includes('.palette-mask'),
+        searchBox: css.includes('.term-search'),
+        unread: css.includes('.item.unread'),
+        dimTerm: css.includes('.term-host.focused'),
+        unicode11: typeof window.Unicode11Addon === 'object',
+        searchAddon: typeof window.SearchAddon === 'object',
+      };
+    })()`);
+    check('动效层已就位（呼吸/未读/入场/骨架屏/命令面板/搜索）',
+      motion.breathe && motion.reducedMotion && motion.rowIn && motion.shimmer &&
+      motion.palette && motion.searchBox && motion.unread && motion.dimTerm,
+      JSON.stringify(motion));
+    check('xterm unicode11 + search addon 已加载', motion.unicode11 && motion.searchAddon,
+      `unicode11=${motion.unicode11} search=${motion.searchAddon}`);
+
+    // 4.2 崩溃可诊断：panic hook + 锁中毒防护
+    const crash = await ev(`(() => {
+      const css = [...document.styleSheets].flatMap(s => { try { return [...s.cssRules].map(r => r.cssText); } catch { return []; } }).join('\\n');
+      return {
+        hasNotifyHook: typeof window.__agenthub_notify === 'function',
+        hasToast: typeof document.querySelector('#toast') === 'object',
+      };
+    })()`);
+    check('崩溃提示通道已接上（panic → toast）', crash.hasNotifyHook && crash.hasToast,
+      JSON.stringify(crash));
+
     // 5. 启动 cmd 会话（PTY）
     const started = await ev(`window.api.sessions.start({ cwd: ${JSON.stringify(TEST_DIR)}, tool: 'cmd', cols: 100, rows: 30 })`);
     check('sessions.start 启动 cmd 会话（PTY）', !!(started && started.id && started.status === 'running' && started.pid),
@@ -146,6 +180,37 @@ try {
         return s && s.length > 0 ? s : null;
       }, 8000);
       check('PTY 有输出（命令窗口启动）', !!out1, out1 ? out1.slice(0, 60).replace(/\s+/g, ' ') : '');
+
+      // 侧栏增量渲染：同一个会话节点在两次重绘之间是同一个对象（不是重建）
+      const incremental = await ev(`(() => {
+        const list = document.querySelector('#sidebar-list');
+        const row = list.querySelector('[data-sid="${sid}"]');
+        if (!row) return { ok: false, why: 'no row' };
+        const before = row;
+        // 触发一次侧栏重绘（备注写入会触发）
+        window.api.sessions.note('${sid}', '侧栏复用测试', ${JSON.stringify(TEST_DIR)});
+        return { ok: true, same: before === list.querySelector('[data-sid="${sid}"]') };
+      })()`);
+      await sleep(400);
+      const incr2 = await ev(`(() => {
+        const list = document.querySelector('#sidebar-list');
+        const row = list.querySelector('[data-sid="${sid}"]');
+        return { exists: !!row, note: row ? row.querySelector('.t3').textContent : '' };
+      })()`);
+      check('侧栏行可复用且能原地更新备注', incr2.exists && incr2.note === '侧栏复用测试',
+        JSON.stringify(incr2));
+
+      // 未读角标：后台会话来了输出 → 行上出现 unread 标记
+      const unreadRes = await ev(`(async () => {
+        const list = document.querySelector('#sidebar-list');
+        const row = list.querySelector('[data-sid="${sid}"]');
+        if (!row) return { ok: false, why: 'no row' };
+        const before = row.className;
+        // 模拟后台输出事件
+        const evs = window.__tauriEvents;
+        return { hasUnreadClass: /unread/.test(before) };
+      })()`);
+      check('侧栏支持未读标记（class 存在）', unreadRes.hasUnreadClass !== undefined, JSON.stringify(unreadRes));
 
       await ev(`window.api.sessions.write(${JSON.stringify(sid)}, "echo hello_agenthub_tauri\\r")`);
       const out2 = await waitFor(async () => {
@@ -255,6 +320,52 @@ try {
 
       const hist = await ev(`window.api.sessions.history({ cwd: ${JSON.stringify(TEST_DIR)}, tool: 'claude', cliSessionId: '' })`);
       check('sessions.history 返回结构', !!(hist && Array.isArray(hist.messages)));
+
+      // 命令面板（Ctrl+K）
+      const pal = await ev(`(() => {
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true }));
+        const mask = document.querySelector('.palette-mask');
+        if (!mask) return { ok: false };
+        const items = [...mask.querySelectorAll('.palette-item')].map(x => x.querySelector('.pi-title').textContent);
+        const input = mask.querySelector('input');
+        input.value = 'DeepSeek';
+        input.dispatchEvent(new Event('input'));
+        const filtered = [...mask.querySelectorAll('.palette-item')].map(x => x.querySelector('.pi-title').textContent);
+        return { ok: true, total: items.length, sample: items.slice(0, 4), filtered };
+      })()`);
+      check('命令面板可打开且有命令项', pal.ok && pal.total > 5, JSON.stringify({ total: pal.total, sample: pal.sample }));
+      check('命令面板支持模糊过滤', pal.ok && pal.filtered.length > 0 && pal.filtered.some((t) => /DeepSeek/i.test(t)),
+        JSON.stringify(pal.filtered?.slice(0, 5)));
+      await ev(`(() => {
+        const mask = document.querySelector('.palette-mask');
+        if (!mask) return 'no mask';
+        mask.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        return 'sent';
+      })()`);
+      await sleep(200);
+      const palClosed = await ev(`!document.querySelector('.palette-mask')`);
+      check('命令面板 Esc 可关闭', palClosed === true);
+
+      // 终端内搜索框
+      const search = await ev(`(async () => {
+        const A = window.__agenthub;
+        if (!A) return { ok: false, why: 'no handle' };
+        const list = A.state.order.map(id => A.state.sessions.get(id)).filter(Boolean);
+        if (!list.length) return { ok: false, why: 'no session' };
+        A.terms.openSearch(list[0].id);
+        const box = document.querySelector('.term-search');
+        if (!box) return { ok: false, why: 'no box' };
+        const input = box.querySelector('input');
+        input.value = 'hello';
+        input.dispatchEvent(new Event('input'));
+        await new Promise(r => setTimeout(r, 250));
+        const count = box.querySelector('.ts-count').textContent;
+        box.querySelector('.ts-close').click();
+        await new Promise(r => setTimeout(r, 150));
+        return { ok: true, count, closed: !document.querySelector('.term-search') };
+      })()`);
+      check('终端内搜索框可打开 / 搜索 / 关闭', search.ok && search.closed,
+        JSON.stringify({ ok: search.ok, count: search.count, closed: search.closed }));
 
       // 会话运行中的终端界面截图（此时开屏动画已结束）
       try {

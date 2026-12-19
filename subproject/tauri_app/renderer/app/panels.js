@@ -1,6 +1,7 @@
 import { h, fmtDur, fmtAgo, fmtTs, fmtMs } from './util.js';
 import { icon } from './icons.js';
 import { colorFor } from './timeline.js';
+import { countUp } from './dom.js';
 
 /** 空状态：欢迎页 */
 export function renderWelcome(el, { onNew, onOpenDir, projects = [] }) {
@@ -67,6 +68,29 @@ export function renderOverview(el, session, all) {
 
 function stat(big, small) {
   return h('div', { class: 'stat' }, h('b', {}, big), h('span', {}, small));
+}
+
+/**
+ * 统计数字（带滚动动画）：数字跳变是「数据在动」最直接的信号。
+ * @param {number} v 数值
+ * @param {(v:number)=>string} fmt 格式化
+ */
+function statNum(v, fmt, label) {
+  const el = h('b', { dataset: { countValue: '0' } }, fmt(0));
+  // 等节点进 DOM 后再滚（countUp 需要元素已挂载）
+  requestAnimationFrame(() => countUp(el, v, fmt));
+  return h('div', { class: 'stat' }, el, h('span', {}, label || ''));
+}
+
+/** 骨架屏：扫描用量要几秒，总得给点反馈 */
+function skeletonStats() {
+  const box = h('div', { class: 'stat-row' });
+  for (let i = 0; i < 4; i++) {
+    box.append(h('div', { class: 'stat' },
+      h('b', { class: 'skeleton', style: { display: 'inline-block', width: '84px', height: '20px' } }),
+      h('span', { class: 'skeleton', style: { display: 'inline-block', width: '56px', height: '10px', marginTop: '6px' } })));
+  }
+  return box;
 }
 
 /** 对话历史面板 */
@@ -189,7 +213,7 @@ export function renderSuppliers(el, { suppliers = [], activeId = '', onActivate,
 /* API Token 用量                                                      */
 /* ------------------------------------------------------------------ */
 
-export function renderUsage(el, { byModel = {}, byDay = {}, totals = {}, days = 30, colors = {}, onScan, onReset }) {
+export function renderUsage(el, { byModel = {}, byDay = {}, totals = {}, days = 30, colors = {}, scanning = false, onScan, onReset }) {
   const pickColor = (m) => colors[m] || colorFor(m);
   el.innerHTML = '';
   const head = h('div', { class: 'sec-head' },
@@ -198,15 +222,32 @@ export function renderUsage(el, { byModel = {}, byDay = {}, totals = {}, days = 
       h('p', { class: 'sec-sub' },
         `近 ${days} 天 · 从 Claude Code / Codex 的会话记录里统计（输入 / 输出 / 缓存读 / 缓存写）`)),
     h('div', { class: 'sec-actions' },
-      h('button', { class: 'btn', onclick: onScan }, '重新扫描'),
+      h('button', { class: 'btn', onclick: onScan }, scanning ? '扫描中…' : '重新扫描'),
       h('button', { class: 'btn danger', onclick: onReset }, '清零')));
   el.append(head);
 
+  if (scanning) {
+    el.append(skeletonStats());
+    el.append(h('h3', { class: 'sub-h' }, '按模型'));
+    const sk = h('div', { class: 'usage-table' });
+    for (let i = 0; i < 4; i++) {
+      sk.append(h('div', { class: 'usage-row' },
+        h('span', { class: 'skeleton', style: { display: 'inline-block', width: '120px', height: '12px' } }),
+        h('span', { class: 'skeleton', style: { display: 'inline-block', width: '100%', height: '12px' } }),
+        h('span', { class: 'skeleton', style: { display: 'inline-block', width: '48px', height: '12px' } }),
+        h('span', { class: 'skeleton', style: { display: 'inline-block', width: '48px', height: '12px' } }),
+        h('span', { class: 'skeleton', style: { display: 'inline-block', width: '48px', height: '12px' } }),
+        h('span', { class: 'skeleton', style: { display: 'inline-block', width: '40px', height: '12px' } })));
+    }
+    el.append(sk);
+    return;
+  }
+
   el.append(h('div', { class: 'stat-row' },
-    stat(fmtNum(totals.input), '输入 tokens'),
-    stat(fmtNum(totals.output), '输出 tokens'),
-    stat(fmtNum(totals.cacheRead), '缓存读'),
-    stat(fmtNum(totals.requests), '请求次数')));
+    statNum(totals.input || 0, fmtNum, '输入 tokens'),
+    statNum(totals.output || 0, fmtNum, '输出 tokens'),
+    statNum(totals.cacheRead || 0, fmtNum, '缓存读'),
+    statNum(totals.requests || 0, fmtNum, '请求次数')));
 
   // 按模型
   const models = Object.entries(byModel || {}).sort((a, b) =>

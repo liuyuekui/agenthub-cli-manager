@@ -30,6 +30,41 @@ const XTERM_THEME = {
   brightWhite: '#f0f6fc',
 };
 
+/**
+ * 预载历史输出之后要把光标归位到左上角。
+ *
+ * 保存下来的输出停在上一帧的末尾 —— 也就是输入框那一行（比如第 41 行）。
+ * 恢复起来的 CLI 启动时会问一次「光标在哪」（\x1b[6n），xterm 如实回答
+ * 「第 41 行」；CLI 拿这个位置去算自己还有多少行可用，算错了就一直卡着：
+ * 既不渲染界面，也不打开焦点上报（DECSET 1004），
+ * 于是它的输入框怎么打都打不进字。
+ *
+ * 归位之后终端状态跟刚开出来的一样，CLI 才能正常接管。
+ */
+const PRELOAD_HOME = '\x1b[H';
+
+/**
+ * 预载前先把「向终端提问」的转义序列去掉。
+ *
+ * 有些序列是 CLI 在问终端要信息：
+ *   \x1b[6n   问光标在哪      → 终端答 \x1b[行;列R
+ *   \x1b[5n   问设备状态      → 终端答 \x1b[0n
+ *   \x1b[c    问终端型号      → 终端答 \x1b[?1;2c
+ *   \x1b[?u   问键盘能力      → 终端答 \x1b[?…u
+ *   \x1b[?$p  问某个模式      → 终端答 \x1b[?…$y
+ *
+ * 当时终端已经回答过了，但回答不会留在保存的输出里（原样重放 = 当成新的提问，
+ * xterm 会当场回一份给 pty）。接手的 CLI 根本没问过这份问题，
+ * 这份「没人要的回答」会把它的状态机带偏 —— 轻则输入框不收字，重则一直卡住。
+ *
+ * 这些序列只影响「问」这个动作，不影响画面的内容，去掉之后重放出来的样子不变。
+ */
+const TERM_QUERIES = /\x1b\[6n|\x1b\[5n|\x1b\[\??[0-9;]*u|\x1b\[>[0-9;]*[cuq]|\x1b\[c|\x1b\[>[0-9;]*c|\x1b\[\?\$p/g;
+
+function stripQueries(text) {
+  return text.replace(TERM_QUERIES, '');
+}
+
 export class TerminalManager {
   /**
    * @param {HTMLElement} container 终端面板容器
@@ -82,6 +117,11 @@ export class TerminalManager {
     }
   }
 
+  /** 这个会话的终端建好了吗 */
+  has(id) {
+    return this.terms.has(id);
+  }
+
   /** 为某个会话创建（或取回）终端实例 */
   ensure(id) {
     let entry = this.terms.get(id);
@@ -110,6 +150,21 @@ export class TerminalManager {
     term.loadAddon(fit);
     try {
       term.loadAddon(new window.WebLinksAddon.WebLinksAddon());
+    } catch { /* 可选插件 */ }
+
+    // Unicode 11 宽度表：中日韩宽字符按 2 列算，模糊宽度按 1 列。
+    // 不加的话中文/框线字符会错位（表格对不齐、框线断掉）。
+    try {
+      term.loadAddon(new window.Unicode11Addon.Unicode11Addon());
+      term.unicode.activeVersion = '11';
+    } catch { /* 可选插件 */ }
+
+    // 终端内搜索（Ctrl+Shift+F）
+    try {
+      const search = new window.SearchAddon.SearchAddon();
+      term.loadAddon(search);
+      this.searches = this.searches || {};
+      this.searches[id] = search;
     } catch { /* 可选插件 */ }
 
     term.onData((data) => this.handlers.onData(id, data));
@@ -144,6 +199,12 @@ export class TerminalManager {
       if (!mod) return true;
       // Ctrl+V / Ctrl+Shift+V：粘贴
       if (key === 'v') { e.preventDefault(); pasteInto(); return false; }
+      // Ctrl+Shift+F：终端内搜索
+      if (key === 'f' && e.shiftKey) {
+        e.preventDefault();
+        this.openSearch(id);
+        return false;
+      }
       // Ctrl+Shift+C：复制选区；Ctrl+C 只在有选区时接管（否则留给 CLI 当中断用）
       if (key === 'c' && (e.shiftKey || term.hasSelection())) {
         e.preventDefault();
@@ -204,6 +265,8 @@ export class TerminalManager {
   show(id) {
     for (const [key, e] of this.terms) {
       e.host.style.display = key === id ? 'block' : 'none';
+      // 失焦变暗：当前会话的终端是全亮的，后台会话的暗一档
+      e.host.classList.toggle('focused', key === id);
     }
     if (id && this.terms.has(id)) {
       const e = this.terms.get(id);
@@ -224,6 +287,73 @@ export class TerminalManager {
     const e = this.terms.get(id);
     if (!e) return;
     try { e.term.focus(); } catch { /* ignore */ }
+  }
+
+  /**
+   * 强制重新发一次「焦点进入」序列。
+   *
+   * xterm 只有在「焦点真正变化」时才会把 \x1b[I 发给 pty，而且还要 CLI 那边
+   * 先打开了焦点上报（DECSET 1004）才会发 —— 见 xterm 源码里的
+   * `_handleTextAreaFocus`：`sendFocus && triggerDataEvent(ESC + "[I")`。
+   *
+   * 恢复会话时正好会踩这个坑：
+   *   1) 前端先把焦点给了终端，可那时 CLI 进程还没起来，序列被后端丢掉了；
+   *   2) 等 CLI 起来、打开了焦点上报，焦点却没再变过 —— 序列永远补不上；
+   *   3) CLI 不知道终端有焦点，它的输入框就不收字。
+   *
+   * 这里 blur 一下再 focus，强制 xterm 重发一次。
+   */
+  forceFocus(id) {
+    const e = this.terms.get(id);
+    if (!e) return false;
+    if (Date.now() < this._pastingUntil) return false;
+    if (e.composing) return false;
+    // 终端面板不是当前页签就别抢焦点（用户可能在「对话」页签看东西）
+    const panel = e.host.closest('.panel');
+    if (panel && !panel.classList.contains('active')) return false;
+    const ta = e.host.querySelector('textarea');
+    if (!ta) return false;
+    try {
+      ta.blur();
+      ta.focus();
+    } catch {
+      return false;
+    }
+    // 抑制启发式重聚焦一小会儿，免得刚补完焦点又被它折腾一次
+    this._settleUntil = Date.now() + 700;
+    return true;
+  }
+
+  /**
+   * 等 CLI 打开焦点上报之后，把「焦点进入」序列补发给它。
+   *
+   * CLI（Claude Code / Codex 这类 TUI）启动时才会发 DECSET 1004，
+   * 在那之前 xterm 不会把焦点序列转发给 pty。所以这里轮询等它打开，
+   * 一打开就补一次 blur+focus。
+   *
+   * 一直等不到（比如 cmd.exe 这种非 TUI）就在超时后补一次，无害。
+   */
+  handshake(id, timeoutMs = 10000) {
+    if (!this.terms.has(id)) return;
+    const t0 = Date.now();
+    const tick = () => {
+      const e = this.terms.get(id);
+      if (!e) return;
+      if (e.composing) return;               // 用户正在组字，别抢焦点
+      const mode = e.term.modes && e.term.modes.sendFocusMode;
+      if (mode === undefined) {
+        // 老版本 xterm 没有这个模式，看不出来：等一下再盲补
+        if (Date.now() - t0 < 1500) { setTimeout(tick, 200); return; }
+      } else if (!mode) {
+        // CLI 还没打开焦点上报：等它。
+        // 一直等不到就放弃 —— 说明它根本不需要焦点事件（比如 cmd.exe），
+        // 这时候瞎补焦点只会平白让终端重绘一次。
+        if (Date.now() - t0 < timeoutMs) { setTimeout(tick, 200); return; }
+        return;
+      }
+      this.forceFocus(id);
+    };
+    setTimeout(tick, 200);
   }
 
   /**
@@ -306,13 +436,14 @@ export class TerminalManager {
   /** 预载历史输出（重启应用后恢复上次的终端内容用） */
   preload(id, text) {
     if (!text) return;
+    const clean = stripQueries(text);
     const e = this.terms.get(id);
     if (e) {
-      e.term.write(text);
+      e.term.write(clean + PRELOAD_HOME);
       return;
     }
     // 终端还没建：塞到待写缓冲最前面
-    const buf = text + (this.pending.get(id) || '');
+    const buf = clean + PRELOAD_HOME + (this.pending.get(id) || '');
     this.pending.set(id, buf.length > 512 * 1024 ? buf.slice(-256 * 1024) : buf);
   }
 
@@ -333,6 +464,95 @@ export class TerminalManager {
     if (e) e.term.clear();
   }
 
+  /* ---------------------------------------------------------------- */
+  /* 终端内搜索（Ctrl+Shift+F）                                        */
+  /* ---------------------------------------------------------------- */
+
+  /**
+   * 打开搜索框。滚动 16K 行找一行输出，没有搜索等于没有。
+   * 搜索框浮在终端右上角，跟 VS Code / Warp 一个路子。
+   */
+  openSearch(id) {
+    const addon = this.searches && this.searches[id];
+    const e = this.terms.get(id);
+    if (!addon || !e) return;
+    // 同一个会话只开一个
+    let box = this.container.querySelector('.term-search');
+    if (box) { box.querySelector('input').focus(); return; }
+
+    box = document.createElement('div');
+    box.className = 'term-search';
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.placeholder = '搜索终端输出…';
+    const count = document.createElement('span');
+    count.className = 'ts-count';
+    const prev = document.createElement('button');
+    prev.className = 'ts-btn';
+    prev.title = '上一个';
+    prev.textContent = '↑';
+    const next = document.createElement('button');
+    next.className = 'ts-btn';
+    next.title = '下一个';
+    next.textContent = '↓';
+    const close = document.createElement('button');
+    close.className = 'ts-btn ts-close';
+    close.title = '关闭';
+    close.textContent = '✕';
+
+    // 搜索状态：首次搜索用非增量（incremental 需要有上一次搜索才能续）
+    let decorations = null;
+    let lastTerm = '';
+    const clearDecor = () => {
+      try { if (decorations) decorations.clear(); } catch { /* ignore */ }
+      decorations = null;
+      lastTerm = '';
+    };
+    const run = (dir) => {
+      const term = input.value.trim();
+      if (!term) {
+        clearDecor();
+        count.textContent = '';
+        return;
+      }
+      try {
+        if (term !== lastTerm) {
+          // 换了搜索词：重新从头搜
+          if (decorations) { try { decorations.clear(); } catch { /* ignore */ } }
+          decorations = addon.findNext(term);
+          lastTerm = term;
+        } else {
+          // 同一个词：沿着上次的位置继续找
+          decorations = dir > 0 ? addon.findNext(term) : addon.findPrevious(term);
+        }
+        const n = decorations && decorations.matches ? decorations.matches.length : 0;
+        count.textContent = n ? `${n} 个匹配` : '无匹配';
+      } catch (err) {
+        count.textContent = '搜索失败';
+        console.error('[agenthub] 终端搜索出错', err);
+      }
+    };
+    input.addEventListener('input', () => run(1));
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); run(e.shiftKey ? -1 : 1); }
+      if (e.key === 'Escape') { e.preventDefault(); closeBox(); }
+      e.stopPropagation();
+    });
+    prev.addEventListener('click', () => run(-1));
+    next.addEventListener('click', () => run(1));
+    const closeBox = () => {
+      clearDecor();
+      box.remove();
+      this.focus(id);
+    };
+    close.addEventListener('click', closeBox);
+
+    box.append(input, count, prev, next, close);
+    this.container.append(box);
+    input.focus();
+    input.select();
+  }
+
   dispose(id) {
     const e = this.terms.get(id);
     if (!e) return;
@@ -340,5 +560,6 @@ export class TerminalManager {
     e.host.remove();
     this.terms.delete(id);
     this.pending.delete(id);
+    if (this.searches) delete this.searches[id];
   }
 }

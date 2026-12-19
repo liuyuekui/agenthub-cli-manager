@@ -4,6 +4,8 @@ import { renderTimeline } from './timeline.js';
 import { renderOverview, renderChat, renderWelcome, renderSuppliers, renderUsage, renderQuota } from './panels.js';
 import { showNewSession, showSettings, showSupplierDialog } from './dialog.js';
 import { icon } from './icons.js';
+import { syncList, resetList, countUp, flip } from './dom.js';
+import { openPalette } from './palette.js';
 
 const api = window.api;
 
@@ -33,16 +35,42 @@ const state = {
   info: null,
   ime: 'idle',
   chatCache: new Map(),
+  /** 后台会话来了新输出但还没切过去：sessionId -> true */
+  unread: new Set(),
+  /** CLI 还没起来时打进去的字：sessionId -> 攒着的字符 */
+  pendingWrites: new Map(),
 };
 
 const terms = new TerminalManager($('#term-wrap'), {
-  onData: (id, data) => api.sessions.write(id, data),
+  onData: (id, data) => {
+    // 会话刚恢复 / 刚启动时，CLI 进程还没起来，这时候写进去的字会被后端丢掉
+    // （pty 还不存在）。先存着，等会话真的跑起来了再补发 ——
+    // 不然用户「一点开就打字」，那几个字就凭空消失了。
+    const s = state.sessions.get(id);
+    if (s && s.status !== 'running') {
+      state.pendingWrites.set(id, (state.pendingWrites.get(id) || '') + data);
+      return;
+    }
+    api.sessions.write(id, data);
+  },
   onIme: (s) => { state.ime = s; renderStatus(); },
   onPaste: (id, text) => {
     const lines = String(text).split(/\r?\n/).length;
     toast(`已粘贴 ${text.length} 个字符${lines > 1 ? `（${lines} 行）` : ''}`);
   },
 });
+// 自测脚本要能触到内部（命令面板 / 终端搜索）
+window.__agenthub = { terms, state, renderSidebar, openCommandPalette, switchView };
+
+// 后端的诊断事件（崩溃 / 手机服务不可用）→ 界面提示
+window.__agenthub_notify = (kind, payload) => {
+  if (kind === 'panic') {
+    toast(`出错了：${String(payload.message || '').slice(0, 160)}`);
+    console.error('[agenthub] panic 日志:', payload.log);
+  } else if (kind === 'remote:disabled') {
+    toast(`手机联动服务未启动（端口 ${payload.port} 可能被占用）：${payload.reason}`);
+  }
+};
 
 /* ------------------------------------------------------------------ */
 /* 启动                                                                */
@@ -93,13 +121,7 @@ function wireUi() {
   $('#btn-settings').addEventListener('click', () => openSettings());
 
   $$('.activity .act').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      state.view = btn.dataset.view;
-      $$('.activity .act').forEach((b) => b.classList.toggle('active', b === btn));
-      renderSidebar();
-      renderHead();
-      renderMain();
-    });
+    btn.addEventListener('click', () => switchView(btn.dataset.view));
   });
 
   $$('.tabs .tab').forEach((btn) => {
@@ -130,6 +152,7 @@ function wireUi() {
     if (e.isComposing || e.keyCode === 229) return;
     if (e.ctrlKey && e.key.toLowerCase() === 'n') { e.preventDefault(); newSession(); }
     if (e.ctrlKey && e.key === ',') { e.preventDefault(); openSettings(); }
+    if (e.ctrlKey && e.key.toLowerCase() === 'k') { e.preventDefault(); openCommandPalette(); }
   });
 
   window.addEventListener('resize', () => {
@@ -142,6 +165,15 @@ function wireUi() {
 
 function tickClock() {
   $('#sb-clock').textContent = fmtClock(Date.now());
+}
+
+/** 切换左侧活动栏的视图 */
+function switchView(view) {
+  state.view = view;
+  $$('.activity .act').forEach((b) => b.classList.toggle('active', b.dataset.view === view));
+  renderSidebar();
+  renderHead();
+  renderMain();
 }
 
 /** 模型名 → 颜色（来自供应商配置，甘特图和用量图共用） */
@@ -193,6 +225,14 @@ function onSessionEvent(evt) {
   if (evt.type === 'data') {
     terms.write(evt.id, evt.data);
     terms.notifyData(evt.id);      // 画完之后检查光标位置
+    // 后台会话来了输出 → 侧栏标一个「未读」，切过去才消
+    // （多开几个会话时，没有这个提示根本不知道后台那个跑完了）
+    if (evt.id !== state.activeId && state.view === 'sessions') {
+      if (!state.unread.has(evt.id)) {
+        state.unread.add(evt.id);
+        renderSidebar();
+      }
+    }
     return;
   }
   if (evt.type === 'update') {
@@ -232,6 +272,9 @@ function upsertSession(session) {
   if (isNew) state.order.push(session.id);
   state.sessions.set(session.id, session);
 
+  // CLI 起来了：把之前攒着的字补发进去
+  if (session.status === 'running') flushPendingWrites(session.id);
+
   // 还没有选中会话时，自动选上最新的一个（并把焦点给终端，光标才会落在输入框）
   if (!state.activeId) {
     selectSession(session.id, { focus: true });
@@ -254,15 +297,20 @@ function upsertSession(session) {
 function renderSidebar() {
   const list = $('#sidebar-list');
   const title = $('#sidebar-title');
-  list.innerHTML = '';
-
-  // 顶部固定区：点图标直接启动
-  list.append(pinnedBar());
+  // 换视图时整棵子树换掉（复用表也要清）
+  if (list.dataset.view !== state.view) {
+    resetList(list);
+    list.dataset.view = state.view;
+  }
+  // 顶部固定区：点图标直接启动（独立于下面各视图，整块替换即可）
+  const pinned = list.querySelector('.pin-bar');
+  if (!pinned) list.prepend(pinnedBar());
+  else pinned.replaceWith(pinnedBar());
 
   if (state.view === 'sessions') {
     title.textContent = '会话';
     const sessions = state.order.map((id) => state.sessions.get(id)).filter(Boolean);
-    $('#sidebar-count').textContent = String(sessions.length);
+    setCount($('#sidebar-count'), sessions.length);
     if (!sessions.length) {
       list.append(h('div', { class: 'empty-hint' }, '还没有会话。点右上角「新建会话」。'));
       return;
@@ -274,87 +322,159 @@ function renderSidebar() {
       if (!groups.has(key)) groups.set(key, []);
       groups.get(key).push(s);
     }
-    for (const [dir, items] of groups) {
-      list.append(h('div', { class: 'group-label' }, h('span', {}, shortPath(dir, 2))));
-      for (const s of items) list.append(sessionItem(s));
+    const items = [];
+    for (const [dir, group] of groups) {
+      const gkey = 'g:' + dir;
+      items.push({
+        key: gkey,
+        el: h('div', { class: 'group-label', dataset: { flipKey: gkey } },
+          h('span', {}, shortPath(dir, 2))),
+      });
+      for (const s of group) items.push(sessionEntry(s));
     }
+    syncList(list, items);
     return;
   }
-
   if (state.view === 'projects') {
     title.textContent = '工程目录';
-    $('#sidebar-count').textContent = String(state.projects.length);
+    setCount($('#sidebar-count'), state.projects.length);
     if (!state.projects.length) {
       list.append(h('div', { class: 'empty-hint' }, '还没有常用目录。点右上角「打开目录」。'));
       return;
     }
-    for (const p of state.projects) {
-      const item = h('button', { class: 'item', title: p.path },
-        h('span', { class: 'dot running' }),
-        h('span', { class: 'body-txt' },
-          h('span', { class: 't1' }, p.name),
-          h('span', { class: 't2' }, p.path)),
-        launchIcons(p.path, state.activeSupplierId, ''));
-      item.addEventListener('click', () => newSession(p.path));
-      item.addEventListener('contextmenu', async (e) => {
-        e.preventDefault();
-        state.projects = await api.projects.remove(p.path);
-        renderSidebar();
-      });
-      list.append(item);
-    }
+    syncList(list, state.projects.map((p) => {
+      const key = 'p:' + p.path;
+      return {
+        key,
+        el: h('button', { class: 'item', title: p.path, dataset: { flipKey: key } },
+          h('span', { class: 'dot running' }),
+          h('span', { class: 'body-txt' },
+            h('span', { class: 't1' }, p.name),
+            h('span', { class: 't2' }, p.path)),
+          launchIcons(p.path, state.activeSupplierId, '')),
+      };
+    }));
     return;
   }
-
   if (state.view === 'suppliers') {
     title.textContent = '模型供应商';
-    $('#sidebar-count').textContent = String(state.suppliers.length);
+    setCount($('#sidebar-count'), state.suppliers.length);
     if (!state.suppliers.length) {
       list.append(h('div', { class: 'empty-hint' }, '还没有供应商。右侧点「新增供应商」，或在设置里导入。'));
       return;
     }
-    for (const s of state.suppliers) {
-      const isActive = s.id === state.activeSupplierId;
-      const item = h('button', { class: `item${isActive ? ' active' : ''}`, title: s.name },
-        h('span', { class: `dot ${s.enabled === false ? 'exited' : 'running'}` }),
-        h('span', { class: 'body-txt' },
-          h('span', { class: 't1' }, s.name),
-          h('span', { class: 't2' }, (s.models || []).filter((m) => m.name).map((m) => m.name).join(' · '))),
-        s.score != null ? h('span', { class: 'badge' }, `★${s.score}`) : null);
-      item.addEventListener('click', async () => {
-        state.activeSupplierId = s.id;
-        await api.suppliers.setActive(s.id);
-        renderSidebar();
-        renderMain();
-      });
-      list.append(item);
-    }
+    syncList(list, state.suppliers.map((s) => {
+      const key = 's:' + s.id;
+      const active = s.id === state.activeSupplierId ? ' active' : '';
+      return {
+        key,
+        el: h('button', {
+          class: 'item' + active,
+          title: s.name,
+          dataset: { flipKey: key },
+        },
+          h('span', { class: 'dot ' + (s.enabled === false ? 'exited' : 'running') }),
+          h('span', { class: 'body-txt' },
+            h('span', { class: 't1' }, s.name),
+            h('span', { class: 't2' }, (s.models || []).filter((m) => m.name).map((m) => m.name).join(' · '))),
+          s.score != null ? h('span', { class: 'badge' }, '★' + s.score) : null),
+      };
+    }));
     return;
   }
-
   if (state.view === 'usage') {
     title.textContent = 'API 用量';
     const u = state.usage || {};
     const models = Object.keys(u.byModel || {});
-    $('#sidebar-count').textContent = String(models.length);
-    state.suppliers.slice(0, 12).forEach((sup) => {
-      const own = (sup.models || []).filter((m) => m.name);
-      if (!own.length) return;
-      const item = h('button', { class: 'item', title: sup.name },
-        h('span', { class: 'dot running' }),
-        h('span', { class: 'body-txt' },
-          h('span', { class: 't1' }, sup.name),
-          h('span', { class: 't2' }, own.map((m) => m.name).join(' · '))));
-      item.addEventListener('click', () => { state.view = 'suppliers'; renderSidebar(); renderHead(); renderMain(); });
-      list.append(item);
-    });
+    setCount($('#sidebar-count'), models.length);
+    const own = state.suppliers
+      .slice(0, 12)
+      .map((sup) => ({ sup, models: (sup.models || []).filter((m) => m.name) }))
+      .filter((x) => x.models.length);
+    syncList(list, own.map(({ sup, models }) => {
+      const key = 'u:' + sup.id;
+      return {
+        key,
+        el: h('button', { class: 'item', title: sup.name, dataset: { flipKey: key } },
+          h('span', { class: 'dot running' }),
+          h('span', { class: 'body-txt' },
+            h('span', { class: 't1' }, sup.name),
+            h('span', { class: 't2' }, models.map((m) => m.name).join(' · ')))),
+      };
+    }));
     return;
   }
-
   title.textContent = state.view === 'timeline' ? '时间线' : '关于';
-  $('#sidebar-count').textContent = '';
+  setCount($('#sidebar-count'), '');
   list.append(h('div', { class: 'empty-hint' },
     state.view === 'timeline' ? '右侧查看所有会话的活动时间线' : 'AgentHub · 多会话 AI CLI 管理器'));
+}
+
+/** 侧栏计数：数字滚动 */
+function setCount(el, n) {
+  if (!el) return;
+  if (n === '' || n == null) { el.textContent = ''; el.dataset.countValue = ''; return; }
+  countUp(el, n);
+}
+
+/**
+ * 会话行条目（可复用）：同一个 key 时原地更新内容，不重建 DOM。
+ * 之前每次都重建，导致滚动位置归零、hover 丢失、动画无从播放。
+ */
+function sessionEntry(s) {
+  const note = String(s.note || '').trim();
+  const item = h('button', {
+    class: 'item' + (s.id === state.activeId ? ' active' : '') + (state.unread.has(s.id) ? ' unread' : ''),
+    title: note ? s.cwd + '\n备注：' + note : s.cwd,
+    dataset: { sid: s.id, flipKey: 's:' + s.id },
+  },
+    h('span', { class: 'dot ' + s.status }),
+    h('span', { class: 'body-txt' },
+      h('span', { class: 't1' },
+        h('span', { class: 't1-name' }, s.name),
+        // 模型标签与启动图标占同一个位置：平时看模型，悬停变启动图标
+        h('span', { class: 't1-model' }, s.model || ''),
+        launchIcons(s.cwd, s.supplierId, s.model)),
+      h('span', { class: 't2' }, shortPath(s.cwd, 2)),
+      // 备注单独一行：同一目录下多个会话靠它区分
+      h('span', { class: 't3', title: note }, note)),
+    pushBell(s),
+    h('span', { class: 'badge ' + s.tool }, s.tool === 'cmd' ? 'cmd' : s.tool));
+  item.addEventListener('click', () => openSession(s.id));
+  item.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    openMenu(e.clientX, e.clientY, [
+      { label: '删除会话', danger: true, run: async () => {
+        if (confirm('删除会话「' + s.name + '」？')) await api.sessions.remove(s.id);
+      } },
+    ]);
+  });
+  return {
+    key: 's:' + s.id,
+    el: item,
+    update: (el) => {
+      // 状态 / 选中 / 未读：只改 class，不动内容
+      el.className = 'item'
+        + (s.id === state.activeId ? ' active' : '')
+        + (state.unread.has(s.id) ? ' unread' : '');
+      const dot = el.querySelector('.dot');
+      if (dot) dot.className = 'dot ' + s.status;
+      // 模型标签（悬停时才显示）
+      const model = el.querySelector('.t1-model');
+      if (model) model.textContent = s.model || '';
+      // 备注
+      const t3 = el.querySelector('.t3');
+      if (t3) {
+        t3.textContent = note;
+        t3.title = note;
+        t3.style.display = note ? '' : 'none';
+      }
+      // 推送铃铛状态
+      const bell = el.querySelector('.push-btn');
+      if (bell) bell.className = 'push-btn' + (s.push ? ' on' : '');
+    },
+  };
 }
 
 /* ------------------------------------------------------------------ */
@@ -479,37 +599,6 @@ function granularityLabel() {
   return g === 'turn' ? '对话级' : '任务级';
 }
 
-function sessionItem(s) {
-  const note = String(s.note || '').trim();
-  const item = h('button', {
-    class: `item${s.id === state.activeId ? ' active' : ''}`,
-    title: note ? `${s.cwd}\n备注：${note}` : s.cwd,
-    dataset: { sid: s.id },
-  },
-    h('span', { class: `dot ${s.status}` }),
-    h('span', { class: 'body-txt' },
-      h('span', { class: 't1' },
-        h('span', { class: 't1-name' }, s.name),
-        // 模型标签与启动图标占同一个位置：平时看模型，悬停变启动图标
-        s.model ? h('span', { class: 't1-model' }, s.model) : null,
-        launchIcons(s.cwd, s.supplierId, s.model)),
-      h('span', { class: 't2' }, shortPath(s.cwd, 2)),
-      // 备注单独一行：同一目录下多个会话靠它区分
-      note ? h('span', { class: 't3', title: note }, note) : null),
-    pushBell(s),
-    h('span', { class: `badge ${s.tool}` }, s.tool === 'cmd' ? 'cmd' : s.tool));
-  item.addEventListener('click', () => openSession(s.id));
-  item.addEventListener('contextmenu', (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-    openMenu(e.clientX, e.clientY, [
-      { label: '删除会话', danger: true, run: async () => {
-        if (confirm(`删除会话「${s.name}」？`)) await api.sessions.remove(s.id);
-      } },
-    ]);
-  });
-  return item;
-}
 
 /* ------------------------------------------------------------------ */
 /* 头部 / 状态栏                                                        */
@@ -763,6 +852,7 @@ function renderMain() {
       totals: u.totals,
       days: 30,
       colors: modelColors(),
+      scanning: !!state.usageScanning,
       onScan: () => scanUsage(),
       onReset: async () => {
         if (!confirm('清零本地用量账本吗？（不会删 CLI 的会话记录，重新扫描还会算回来）')) return;
@@ -855,6 +945,7 @@ function renderMain() {
 
   if (state.tab === 'terminal') {
     $('.panel[data-panel="terminal"]').classList.add('active');
+    const freshTerminal = !terms.has(s.id);
     terms.ensure(s.id);
     // 重启应用后恢复的历史输出：只补一次
     if (s.outputSize && !state.replayed.has(s.id)) {
@@ -868,6 +959,9 @@ function renderMain() {
       const size = terms.fit(s.id);
       if (size) api.sessions.resize(s.id, size.cols, size.rows);
     });
+    // 终端是刚建出来的（之前在别的页签上，现在才切回来）：
+    // CLI 可能早就打开了焦点上报，但没人告诉过它「终端有焦点」——补一次
+    if (freshTerminal && s.status === 'running') terms.handshake(s.id);
   } else if (state.tab === 'overview') {
     $('.panel[data-panel="overview"]').classList.add('active');
     renderOverview($('#ov'), s, state.order.map((id) => state.sessions.get(id)).filter(Boolean));
@@ -898,11 +992,19 @@ async function loadQuota(supplierId) {
 }
 
 async function scanUsage() {
-  toast('正在扫描 Claude / Codex 的会话记录…');
-  state.usage = await api.usage.scan(30);
-  renderSidebar();
+  // 扫描要几秒：用骨架屏占位，别让页面空着
+  state.usageScanning = true;
   if (state.view === 'usage') renderMain();
-  toast(`已统计 ${state.usage.totals.requests} 次模型调用`);
+  toast('正在扫描 Claude / Codex 的会话记录…');
+  try {
+    state.usage = await api.usage.scan(30);
+    renderSidebar();
+    if (state.view === 'usage') renderMain();
+    toast(`已统计 ${state.usage.totals.requests} 次模型调用`);
+  } finally {
+    state.usageScanning = false;
+    if (state.view === 'usage') renderMain();
+  }
 }
 
 async function showSupplierEditor(sup) {
@@ -952,9 +1054,24 @@ function nudgeFocus(sessionId) {
   });
 }
 
+/**
+ * 把攒着的输入补发给刚起来的 CLI。
+ *
+ * 场景：刚点开一个恢复的会话，CLI 进程还没起来（要 1~3 秒），
+ * 这时候打的字会被后端丢掉（pty 还不存在）。这里等它跑起来再补回去。
+ */
+function flushPendingWrites(sessionId) {
+  const data = state.pendingWrites.get(sessionId);
+  if (!data) return;
+  state.pendingWrites.delete(sessionId);
+  api.sessions.write(sessionId, data);
+}
+
 function selectSession(id, opts = {}) {
   state.activeId = id;
   state.chatCache.clear();
+  // 切到哪个会话，哪个会话的「未读」就清掉
+  state.unread.delete(id);
   renderSidebar();
   renderHead();
   renderStatus();
@@ -987,6 +1104,8 @@ async function newSession(cwd) {
     state.projects = await api.projects.add(payload.cwd);
     upsertSession(session);
     selectSession(session.id, { focus: true });
+    // CLI 起来后补一次「焦点进入」序列（见 TerminalManager.handshake 的说明）
+    terms.handshake(session.id);
     state.view = 'sessions';
     $$('.activity .act').forEach((b) => b.classList.toggle('active', b.dataset.view === 'sessions'));
     renderSidebar();
@@ -1004,6 +1123,9 @@ async function restartSession(s) {
     if (!session) throw new Error('会话不存在');
     upsertSession(session);
     selectSession(s.id, { focus: true });
+    // CLI 是新起的进程：等它打开焦点上报后，补一次「焦点进入」序列，
+    // 否则它的输入框不收字（恢复会话必现的坑）
+    terms.handshake(s.id);
     toast(`已接着上次的会话继续：${session.name}`);
   } catch (err) {
     toast(`启动失败：${err.message || err}`);
@@ -1027,6 +1149,9 @@ async function openSession(id) {
     if (!session) return;
     upsertSession(session);
     selectSession(id, { focus: true });
+    // CLI 是新起的进程：等它打开焦点上报后，补一次「焦点进入」序列，
+    // 否则它的输入框不收字（恢复会话必现的坑）
+    terms.handshake(id);
     toast(`已接着上次的会话继续：${session.name}`);
   } catch (err) {
     toast(`启动失败：${err.message || err}`);
@@ -1037,6 +1162,82 @@ async function openInTerminal(s) {
   const res = await api.sessions.openExternal(s);
   if (res && res.ok) toast('已在独立 Windows Terminal 窗口打开');
   else if (res && res.reason) toast(res.reason);
+}
+
+/**
+ * 命令面板：把「会话 / 供应商 / 模型 / 动作」都放进一个模糊搜索框。
+ * 这个项目里「供应商 × 模型」的组合很多，用面板比点三层菜单快得多。
+ */
+function openCommandPalette() {
+  const cmds = [];
+  // 会话
+  for (const s of state.order.map((id) => state.sessions.get(id)).filter(Boolean)) {
+    cmds.push({
+      title: s.name,
+      sub: `${s.tool}${s.model ? ' · ' + s.model : ''} · ${shortPath(s.cwd, 2)}`,
+      hint: s.status === 'running' ? '运行中' : '已退出',
+      run: () => openSession(s.id),
+    });
+  }
+  // 供应商
+  for (const sup of state.suppliers) {
+    cmds.push({
+      title: `供应商：${sup.name}`,
+      sub: (sup.models || []).filter((m) => m.name).map((m) => m.name).join(' · '),
+      hint: sup.id === state.activeSupplierId ? '当前' : '设为当前',
+      run: async () => {
+        state.activeSupplierId = sup.id;
+        await api.suppliers.setActive(sup.id);
+        renderSidebar();
+        renderMain();
+        toast(`当前供应商：${sup.name}`);
+      },
+    });
+  }
+  // 模型（换当前会话的模型）
+  const cur = state.sessions.get(state.activeId);
+  if (cur) {
+    for (const sup of state.suppliers) {
+      for (const m of (sup.models || []).filter((x) => x.name)) {
+        cmds.push({
+          title: `模型：${m.name}`,
+          sub: `${sup.name} · 用于会话「${cur.name}」`,
+          hint: cur.model === m.name ? '当前' : '切换',
+          run: async () => {
+            const res = await api.sessions.setModel(cur.id, { supplierId: sup.id, model: m.name });
+            if (res) {
+              upsertSession(res);
+              selectSession(cur.id);
+              toast(`已切换到 ${m.name}`);
+            }
+          },
+        });
+      }
+    }
+  }
+  // 动作
+  cmds.push({ title: '新建会话', sub: 'Ctrl+N', run: () => newSession() });
+  cmds.push({ title: '打开设置', sub: 'Ctrl+,', run: () => openSettings() });
+  cmds.push({ title: '切换到：会话', run: () => switchView('sessions') });
+  cmds.push({ title: '切换到：工程目录', run: () => switchView('projects') });
+  cmds.push({ title: '切换到：活动时间线', run: () => switchView('timeline') });
+  cmds.push({ title: '切换到：模型供应商', run: () => switchView('suppliers') });
+  cmds.push({ title: '切换到：API 用量', run: () => switchView('usage') });
+  cmds.push({
+    title: '重新扫描用量',
+    run: () => scanUsage(),
+  });
+  if (cur) {
+    cmds.push({
+      title: '在独立终端窗口打开当前会话',
+      run: () => openInTerminal(cur),
+    });
+    cmds.push({
+      title: '结束当前会话',
+      run: async () => { await api.sessions.stop(cur.id); },
+    });
+  }
+  openPalette(cmds);
 }
 
 async function openSettings() {
