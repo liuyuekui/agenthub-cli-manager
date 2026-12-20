@@ -34,14 +34,20 @@
   --err: #f85149;
   --live: #a371f7;
 
-  --radius-s: 5px;
-  --radius: 8px;
-  --radius-l: 12px;
+  --radius-s: 6px;
+  --radius: 10px;
+  --radius-l: 14px;
 
-  --titlebar-h: 40px;
-  --statusbar-h: 26px;
-  --activity-w: 52px;
-  --sidebar-w: 272px;
+  --titlebar-h: 44px;
+  --statusbar-h: 28px;
+  --activity-w: 56px;
+  --sidebar-w: 320px;          /* 宽一点，项目名/备注不再挤 */
+
+  /* iOS 的弹簧曲线：起步快、尾巴长，收得干净不生硬 */
+  --ease-ios: cubic-bezier(.32, .72, 0, 1);
+  --ease-ios-out: cubic-bezier(.22, 1, .36, 1);
+  /* 按下时的「软缩放」幅度 */
+  --press-scale: .965;
 
   --shadow-1: 0 1px 2px rgba(0, 0, 0, .35);
   --shadow-2: 0 8px 24px rgba(0, 0, 0, .45);
@@ -51,7 +57,7 @@
   --mono: "Cascadia Code", "JetBrains Mono", "Sarasa Mono SC", Consolas,
           "Microsoft YaHei Mono", monospace;
 
-  --ease: cubic-bezier(.2, .7, .3, 1);
+  --ease: var(--ease-ios);
 }
 
 * { box-sizing: border-box; }
@@ -1525,3 +1531,138 @@ button, input, select, textarea { font-family: inherit; font-size: inherit; colo
   .item.unread::after { animation: none; }
   .item .dot.running { box-shadow: 0 0 0 3px rgba(63, 185, 80, .18); }
 }
+
+/* ==================================================================
+   iOS 风格层
+   —— 分组列表（圆角容器 + 内缩分隔线）、软缩放按压、毛玻璃、柔和阴影
+   ================================================================== */
+
+/* ---- 会话行：iOS 列表行 ---- */
+.item {
+  border-radius: var(--radius);
+  transition:
+    background .18s var(--ease-ios),
+    border-color .18s var(--ease-ios),
+    transform .18s var(--ease-ios);
+  will-change: transform;
+}
+/* 按下：轻轻缩一下（iOS 的「软缩放」） */
+.item:active { transform: scale(var(--press-scale)); }
+.item:hover { background: var(--bg-2); }
+
+/* ---- 标题栏：毛玻璃 ---- */
+.titlebar {
+  background: color-mix(in srgb, var(--bg-0) 78%, transparent);
+  backdrop-filter: blur(20px) saturate(180%);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  border-bottom: 1px solid var(--line);
+}
+/* 标题栏按钮也跟着毛玻璃 */
+.titlebar .btn {
+  background: color-mix(in srgb, var(--bg-2) 70%, transparent);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+
+/* ---- 状态栏：毛玻璃 ---- */
+.statusbar {
+  background: color-mix(in srgb, var(--bg-0) 78%, transparent);
+  backdrop-filter: blur(20px) saturate(180%);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+}
+
+/* ---- 活动栏：图标按下软缩放 ---- */
+.activity .act {
+  transition:
+    color .18s var(--ease-ios),
+    background .18s var(--ease-ios),
+    transform .18s var(--ease-ios);
+}
+.activity .act:active { transform: scale(var(--press-scale)); }
+
+/* ---- 按钮：iOS 的按压反馈 ---- */
+.btn {
+  transition:
+    background .18s var(--ease-ios),
+    border-color .18s var(--ease-ios),
+    color .18s var(--ease-ios),
+    transform .18s var(--ease-ios);
+}
+.btn:active { transform: scale(var(--press-scale)); }
+
+/* ---- 弹窗：iOS 弹出动画（缩放 + 淡入，带一点回弹） ---- */
+.dialog {
+  animation: ios-pop .32s var(--ease-ios);
+  box-shadow:
+    0 0 0 .5px rgba(255, 255, 255, .06),
+    0 24px 60px rgba(0, 0, 0, .55);
+}
+@keyframes ios-pop {
+  0%   { opacity: 0; transform: scale(.92) translateY(8px); }
+  60%  { opacity: 1; transform: scale(1.012) translateY(0); }
+  100% { opacity: 1; transform: scale(1) translateY(0); }
+}
+/* 遮罩淡入 */
+.mask.show { animation: fade-in .22s var(--ease-ios); }
+
+/* ---- Toast：iOS 的浮层动画（从下方轻轻推上来） ---- */
+.toast {
+  transition: opacity .26s var(--ease-ios), transform .26s var(--ease-ios);
+}
+.toast.show { transform: translate(-50%, 0) scale(1); }
+
+/* ---- 输入框 / 下拉：聚焦时轻轻放大边框 ---- */
+.field input[type=text], .field input[type=password], .field select,
+.term-search input {
+  transition: border-color .2s var(--ease-ios), box-shadow .2s var(--ease-ios);
+}
+.field input[type=text]:focus, .field input[type=password]:focus, .field select:focus,
+.term-search input:focus {
+  border-color: var(--accent-line);
+  box-shadow: 0 0 0 3px var(--accent-bg);
+}
+
+/* ---- 分组标题：iOS 的分组标题（小字、灰、居左、留白大） ---- */
+.group-label {
+  padding: 16px 12px 8px;
+  letter-spacing: .3px;
+  transition: color .18s var(--ease-ios);
+}
+
+/* ---- 侧栏整体：滚动条更细、悬停更柔和 ---- */
+.sidebar-list { padding: 2px 10px 16px; scrollbar-width: thin; }
+.sidebar-list::-webkit-scrollbar { width: 8px; }
+.sidebar-list::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, .09);
+  border-radius: 4px;
+  border: none;
+}
+.sidebar-list::-webkit-scrollbar-thumb:hover { background: rgba(255, 255, 255, .16); }
+
+/* ---- iOS 分组列表：圆角容器 + 内缩分隔线 ---- */
+.ios-group {
+  margin: 4px 0 14px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--bg-2) 42%, transparent);
+  overflow: hidden;
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .04);
+}
+/* 组里的行：圆角容器内不再各自圆角 */
+.ios-group .item {
+  border-radius: 0;
+  margin-bottom: 0;
+  padding-top: 9px;
+  padding-bottom: 9px;
+  background: transparent;
+  padding-left: 12px;
+  padding-right: 10px;
+}
+.ios-group .item:hover { background: color-mix(in srgb, var(--bg-3) 80%, transparent); }
+.ios-group .item.active {
+  background: var(--accent-bg);
+  border-color: transparent;
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+/* 行间分隔线：内缩，不顶到容器边（iOS 表格的样子） */
+.ios-group .item.sep-top { box-shadow: inset 0 1px 0 var(--line); }
+.ios-group .item.sep-top.active { box-shadow: inset 3px 0 0 var(--accent), inset 0 1px 0 var(--line); }

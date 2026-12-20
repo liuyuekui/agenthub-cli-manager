@@ -193,6 +193,15 @@ fn sessions_resize(state: State<'_, AppState>, req: Value) -> Value {
     json!(m.resize(&id, cols, rows))
 }
 
+/// 给会话改名（侧栏右键「重命名」用）
+#[tauri::command]
+fn sessions_rename(state: State<'_, AppState>, req: Value) -> Result<Value, String> {
+    let id = jstr(&req, "id");
+    let name = jstr(&req, "name");
+    let mut m = lock_safe(&state.manager);
+    m.rename(&id, &name)
+}
+
 #[tauri::command]
 fn sessions_note(state: State<'_, AppState>, req: Value) -> Value {
     let id = jstr(&req, "id");
@@ -738,6 +747,7 @@ fn main() {
             sessions_write,
             sessions_resize,
             sessions_note,
+            sessions_rename,
             sessions_set_model,
             sessions_history,
             sessions_open_console,

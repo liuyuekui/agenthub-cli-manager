@@ -10,7 +10,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const EXE = process.env.AGENTHUB_EXE || 'C:/Users/Administrator/AppData/Local/Temp/agenthub-target/release/agenthub.exe';
 const CDP_PORT = Number(process.env.CDP_PORT || 9336);
 const API_PORT = Number(process.env.API_PORT || 8796);
-const ROOT = process.env.TEMP + '/agenthub-shot';
+const ROOT = process.env.TEMP + '/agenthub-shot-' + Date.now().toString(36);
 const OUT = process.argv[2] || '_shot.png';
 const ACTIONS = process.argv.slice(3);
 
@@ -22,6 +22,12 @@ fs.writeFileSync(ROOT + '/AgentHub/agenthub.json', JSON.stringify({
   settings: { mobile: { service: true, port: API_PORT, host: '127.0.0.1', enabled: false } },
   suppliers: [], notes: {}, projects: [], templates: [], agents: [], schedules: [],
 }), 'utf8');
+// 复制真实会话数据（截图才有内容可看）
+const realHome = process.env.APPDATA + '\\AgentHub';
+for (const f of ['agenthub.json', 'sessions.json']) {
+  const src = realHome + '\\' + f;
+  try { fs.copyFileSync(src, ROOT + '/AgentHub/' + f); } catch { /* 没有就算了 */ }
+}
 
 const env = { ...process.env };
 env.APPDATA = ROOT;

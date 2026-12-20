@@ -330,15 +330,21 @@ function renderSidebar() {
       const gkey = 'g:' + dir;
       // 同目录的会话按启动时间排序：老的在上，新的在下
       const ordered = group.slice().sort((a, b) => (a.startedAt || 0) - (b.startedAt || 0));
+      // 组标题
       items.push({
         key: gkey,
         el: h('div', { class: 'group-label', dataset: { flipKey: gkey } },
           h('span', { class: 'gl-name' }, shortPath(dir, 2)),
           h('span', { class: 'gl-count' }, String(ordered.length))),
       });
-      for (const s of ordered) {
-        items.push(sessionEntry(s));
-      }
+      // iOS 风格：同组的会话装进一个圆角容器，行与行之间是内缩的分隔线
+      const groupBox = h('div', { class: 'ios-group' });
+      ordered.forEach((s, idx) => {
+        const entry = sessionEntry(s);
+        if (idx > 0) entry.el.classList.add('sep-top');
+        groupBox.append(entry.el);
+      });
+      items.push({ key: gkey + ':box', el: groupBox });
     }
     syncList(list, items);
     return;
@@ -466,16 +472,29 @@ function pathTailLabel(cwd) {
 }
 
 /**
+ * 给会话改名：弹个输入框，改完立刻生效。
+ *
+ * 自定义名比目录名有辨识度得多 —— 同一个目录下开好几个会话时靠它区分。
+ */
+function renameSession(s) {
+  const cur = s.customName || s.name || '';
+  const next = prompt('给这个会话起个名字（留空恢复成项目名）：', cur);
+  if (next == null) return;
+  api.sessions.rename(s.id, next).then((view) => {
+    if (!view) return;
+    upsertSession(view);
+    toast(next.trim() ? '已重命名为「' + next.trim() + '」' : '已恢复成项目名');
+  }).catch((err) => toast('重命名失败：' + (err.message || err)));
+}
+
+/**
  * 会话行。
  *
  * 显示策略（参考 Antigravity / VS Code / Warp）：
- *   主行 = 项目名 + 时间戳（同目录多个会话时才有）+ 模型
- *          —— 项目名是「目录 basename」，同名会话靠时间区分
+ *   主行 = 会话标题（自定义名优先，否则项目名）—— 唯一标识，完整显示不截断
  *   副行 = 备注（用户自己写的，最有辨识度）优先；没有备注才显示相对路径
- *   完整路径 / 模型 / 会话 ID → 放 tooltip（VS Code / JetBrains 的做法）
- *
- * @param {Object} s 会话
- * @param {{showTime?:boolean}} ctx 同目录是否还有其他会话
+ *   模型标签放副行右侧（Antigravity：主行留给标题，副行放元信息）
+ *   完整路径 / 模型 / 备注 / 启动时间 → 放 tooltip（VS Code / JetBrains 的做法）
  */
 function sessionEntry(s, ctx = {}) {
   const note = String(s.note || '').trim();
@@ -493,7 +512,7 @@ function sessionEntry(s, ctx = {}) {
     h('span', { class: 'dot ' + s.status }),
     h('span', { class: 'body-txt' },
       h('span', { class: 't1' },
-        h('span', { class: 't1-name' }, s.name),
+        h('span', { class: 't1-name' }, s.customName || s.name),
         // 启动图标：悬停才显现（平时右侧留白，主行更干净）
         launchIcons(s.cwd, s.supplierId, s.model)),
       // 副行：备注优先（最有辨识度）；模型标签移到副行，给项目名让出空间
@@ -510,6 +529,7 @@ function sessionEntry(s, ctx = {}) {
     e.preventDefault();
     e.stopPropagation();
     openMenu(e.clientX, e.clientY, [
+      { label: '重命名…', run: () => renameSession(s) },
       { label: '删除会话', danger: true, run: async () => {
         if (confirm('删除会话「' + s.name + '」？')) await api.sessions.remove(s.id);
       } },
@@ -518,13 +538,20 @@ function sessionEntry(s, ctx = {}) {
   return {
     key: 's:' + s.id,
     el: item,
-    update: (el) => {
+    // 本次渲染的数据（syncList 会把它传给 update，保证内容是最新的）
+    data: s,
+    update: (el, fresh) => {
+      // 用最新的会话数据（闭包里的 s 是渲染时的旧对象，改名/换模型后要跟上）
+      const s = fresh || cur;
       // 状态 / 选中 / 未读：只改 class，不动内容
       el.className = 'item'
         + (s.id === state.activeId ? ' active' : '')
         + (state.unread.has(s.id) ? ' unread' : '');
       const dot = el.querySelector('.dot');
       if (dot) dot.className = 'dot ' + s.status;
+      // 自定义名（重命名后即时生效）
+      const nm = el.querySelector('.t1-name');
+      if (nm) nm.textContent = s.customName || s.name;
       // 副行：备注优先，没有就退回路径（会话可能被改名/改备注）
       const t2 = el.querySelector('.t2');
       if (t2) {

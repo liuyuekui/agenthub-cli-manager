@@ -57,6 +57,8 @@ pub struct Session {
     pub removed: bool,
     /// 上次退出时这个会话是不是在跑 —— 启动时据此自动恢复
     pub was_running: bool,
+    /// 用户自定义的名字（优先于目录 basename 显示）
+    pub custom_name: String,
     pub proc: Option<ProcHandle>,
 }
 
@@ -235,6 +237,7 @@ impl SessionManager {
                 supplier: None,
                 status: "exited".to_string(),
                 was_running: x.get("wasRunning").map(truthy).unwrap_or(false),
+                custom_name: jstr(x, "customName"),
                 pid: None,
                 started_at: x.get("startedAt").and_then(|v| v.as_i64()).unwrap_or(0),
                 last_activity_at: x.get("lastActivityAt").and_then(|v| v.as_i64()).unwrap_or(0),
@@ -276,6 +279,7 @@ impl SessionManager {
                 "lastActivityAt": s.last_activity_at,
                 "status": status,
                 "wasRunning": s.status == "running",
+                "customName": s.custom_name,
                 "exitCode": s.exit_code,
                 "modelSwitchLog": log,
                 "output": tail_str(&s.output, SAVED_OUTPUT)
@@ -326,6 +330,7 @@ impl SessionManager {
         json!({
             "id": s.id,
             "name": s.name,
+            "customName": s.custom_name,
             "cwd": s.cwd,
             "tool": s.tool,
             "model": model,
@@ -407,6 +412,7 @@ impl SessionManager {
             supplier,
             status: "running".to_string(),
             was_running: true,
+            custom_name: String::new(),
             pid: None,
             started_at: now,
             last_activity_at: now,
@@ -872,6 +878,29 @@ impl SessionManager {
         let lines: Vec<&str> = s.output.split('\n').map(|l| l.trim_end_matches('\r')).collect();
         let start = lines.len().saturating_sub(n);
         lines[start..].join("\n")
+    }
+
+    /// 给会话改个自定义名字（侧栏右键「重命名」）
+    ///
+    /// 自定义名比「目录 basename」有辨识度得多 ——
+    /// 同一个目录下开好几个会话时，靠它区分。
+    pub fn rename(&mut self, id: &str, name: &str) -> Result<Value, String> {
+        let Some(idx) = self.sessions.iter().position(|s| s.id == id) else {
+            return Err("会话不存在".to_string());
+        };
+        let clean = name.trim().to_string();
+        {
+            let s = &mut self.sessions[idx];
+            if !clean.is_empty() {
+                s.custom_name = clean;
+            } else {
+                s.custom_name.clear();
+            }
+        }
+        let view = self.public_view(&self.sessions[idx]);
+        self.emit(json!({ "type": "update", "session": view }));
+        self.save_now();
+        Ok(view)
     }
 
     pub fn notify_note(&mut self, id: &str) {

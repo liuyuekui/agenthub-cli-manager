@@ -201,6 +201,27 @@ try {
       check('侧栏行可复用且能原地更新备注', incr2.exists && incr2.note === '侧栏复用测试',
         JSON.stringify(incr2));
 
+      // 重命名：自定义名要能顶掉项目名显示
+      const renameRes = await ev(`(async () => {
+        const row = document.querySelector('#sidebar-list .item[data-sid="${sid}"]');
+        if (!row) return { ok: false, why: 'no row' };
+        const before = row.querySelector('.t1-name').textContent;
+        const view = await window.api.sessions.rename('${sid}', '自测改名');
+        if (!view) return { ok: false, why: 'rename null' };
+        await new Promise(r => setTimeout(r, 400));
+        const row2 = document.querySelector('#sidebar-list .item[data-sid="${sid}"]');
+        const shown = row2 ? row2.querySelector('.t1-name').textContent : '';
+        // 还原
+        await window.api.sessions.rename('${sid}', '');
+        await new Promise(r => setTimeout(r, 300));
+        const row3 = document.querySelector('#sidebar-list .item[data-sid="${sid}"]');
+        const restored = row3 ? row3.querySelector('.t1-name').textContent : '';
+        return { ok: true, before, shown, restored, customName: view.customName };
+      })()`);
+      check('会话可重命名（自定义名顶替项目名）',
+        renameRes.ok && renameRes.shown === '自测改名' && renameRes.restored === renameRes.before,
+        JSON.stringify(renameRes));
+
       // 未读角标：后台会话来了输出 → 行上出现 unread 标记
       const unreadRes = await ev(`(async () => {
         const list = document.querySelector('#sidebar-list');

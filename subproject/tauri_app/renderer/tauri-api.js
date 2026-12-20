@@ -55,6 +55,7 @@
       write: (id, data) => invoke('sessions_write', { id, data }),
       resize: (id, cols, rows) => invoke('sessions_resize', { id, cols, rows }),
       note: (id, note, cwd) => invoke('sessions_note', { id, note, cwd }),
+      rename: (id, name) => invoke('sessions_rename', { id, name }),
       setModel: (id, payload) => invoke('sessions_set_model', Object.assign({ id }, payload || {})),
       history: (payload) => invoke('sessions_history', payload || {}),
       openExternal: (session) => invoke('sessions_open_external', session),

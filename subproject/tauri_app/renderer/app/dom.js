@@ -49,7 +49,8 @@ export function syncList(container, items, opts = {}) {
         rec.el.replaceWith(it.el);
         rec.el = it.el;
       }
-      if (it.update) it.update(rec.el);
+      // 第二个参数是本次渲染的最新数据 —— 闭包里的旧对象可能是过时的
+      if (it.update) it.update(rec.el, it.data);
     }
   }
 
