@@ -582,6 +582,7 @@ function sessionEntry(s, ctx = {}) {
     class: 'item' + (s.id === state.activeId ? ' active' : '') + (state.unread.has(s.id) ? ' unread' : ''),
     title: [
       s.cwd,
+      '工具：' + (TOOL_META[s.tool] ? TOOL_META[s.tool].label : s.tool),
       s.model ? '模型：' + s.model : '',
       note ? '备注：' + note : '',
       '启动：' + (s.startedAt ? new Date(s.startedAt).toLocaleString('zh-CN') : '—'),
@@ -594,24 +595,12 @@ function sessionEntry(s, ctx = {}) {
         h('span', { class: 't1-name' }, s.customName || s.name),
         // 启动图标：悬停才显现（平时右侧留白，主行更干净）
         launchIcons(s.cwd, s.supplierId, s.model)),
-      // 副行：备注优先（最有辨识度）；模型收成一个色点，工具色点放主行
+      // 副行：备注优先（最有辨识度）；没有备注才显示相对路径
+      // 模型 / 工具不放小圆点（两个点挤在一起不美观）—— 都放进 tooltip
       note
-        ? h('span', { class: 't2 is-note', title: note },
-            h('span', { class: 't2-main' }, note),
-            h('span', {
-              class: 't2-dot',
-              title: s.model || '',
-              style: s.modelColor ? { background: softColor(s.modelColor, .85) } : {},
-            }))
-        : h('span', { class: 't2 is-path', title: s.cwd },
-            h('span', { class: 't2-main' }, pathTail),
-            h('span', {
-              class: 't2-dot',
-              title: s.model || '',
-              style: s.modelColor ? { background: softColor(s.modelColor, .85) } : {},
-            }))),
-    pushBell(s),
-    h('span', { class: 'tool-dot ' + s.tool, title: s.tool }));
+        ? h('span', { class: 't2 is-note', title: note }, h('span', { class: 't2-main' }, note))
+        : h('span', { class: 't2 is-path', title: s.cwd }, h('span', { class: 't2-main' }, pathTail))),
+    pushBell(s));
   item.addEventListener('click', () => openSession(s.id));
   item.addEventListener('contextmenu', (e) => {
     e.preventDefault();
