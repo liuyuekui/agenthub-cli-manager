@@ -24,6 +24,7 @@ tower-http = { version = "0.6", features = ["cors"] }
 futures-util = "0.3"
 portable-pty = "0.9"
 calamine = "0.40"
+# TLS 用 Windows 原生的 SChannel（native-tls 在 Windows 上就是 schannel 后端）。
 reqwest = { version = "0.12", default-features = false, features = ["json", "native-tls"] }
 regex = "1"
 uuid = { version = "1", features = ["v4"] }

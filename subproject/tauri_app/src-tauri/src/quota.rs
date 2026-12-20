@@ -2,7 +2,6 @@
 
 use crate::util::{jstr, now_ms, truthy};
 use serde_json::{json, Value};
-use std::time::Duration;
 
 fn model_label(name: &str) -> String {
     match name {
@@ -49,10 +48,9 @@ pub fn endpoints_for(base_url: &str) -> Vec<String> {
 }
 
 async fn fetch_json(url: &str, api_key: &str) -> Result<Value, String> {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(20))
-        .build()
-        .map_err(|e| e.to_string())?;
+    // 走代理：这台机器上外网要经过 Clash Verge（HTTP_PROXY / HTTPS_PROXY），
+    // reqwest 默认不读这两个环境变量，直连会被 TLS 卡住。
+    let client = crate::notify::build_client(20).map_err(|e| e.to_string())?;
     let res = client
         .get(url)
         .header("Authorization", format!("Bearer {}", api_key))

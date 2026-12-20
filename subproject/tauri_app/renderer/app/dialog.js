@@ -104,6 +104,9 @@ export async function showNewSession({ settings = {}, projects = [], cwd = '', a
   const permChk = h('input', { type: 'checkbox', checked: state.skipPermissions });
   permChk.addEventListener('change', () => { state.skipPermissions = permChk.checked; });
 
+  const autoResumeChk = h('input', { type: 'checkbox', checked: state.autoResume });
+  autoResumeChk.addEventListener('change', () => { state.autoResume = autoResumeChk.checked; });
+
   const resumeInput = h('input', { type: 'text', value: '', placeholder: '可选：恢复某个已存在的会话 ID', spellcheck: 'false' });
   resumeInput.addEventListener('input', () => { state.resumeId = resumeInput.value.trim(); });
 
@@ -222,6 +225,8 @@ export async function showSettings({ settings = {}, providers = [], api }) {
     skipPermissions: settings.skipPermissions !== false,
     contextLimit: provider.contextLimit || '',
     activeProviderId: settings.activeProviderId || (providers[0] && providers[0].id) || '',
+    // 启动时自动恢复上次跑着的会话
+    autoResume: settings.autoResume !== false,
   };
 
   const mk = (key, type = 'text', placeholder = '') => {
@@ -393,6 +398,8 @@ export async function showSettings({ settings = {}, providers = [], api }) {
     field('默认模型', modelInput),
     field('默认思考强度', effortSel),
     field('默认跳过权限确认', h('label', { class: 'check' }, permChk, h('span', {}, '新建会话时默认勾选'))),
+    field('自动恢复会话', h('label', { class: 'check' }, autoResumeChk, h('span', {}, '启动时把上次跑着的会话接回来（对话不断）')),
+      '关掉的话，重开应用后要手动点一下会话才能继续'),
     field('上下文长度上限', ctxInput,
       '注入 <code>CLAUDE_CODE_MAX_CONTEXT_TOKENS</code>'),
     h('div', { class: 'sep-line' }),
@@ -412,6 +419,7 @@ export async function showSettings({ settings = {}, providers = [], api }) {
       model: state.model,
       effort: state.effort,
       skipPermissions: state.skipPermissions,
+      autoResume: state.autoResume,
       mobile: {
         ...mState,
         port: Number(mState.port) || 8777,

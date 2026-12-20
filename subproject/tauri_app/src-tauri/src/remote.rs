@@ -96,22 +96,29 @@ impl RemoteCtx {
 
 
 
-    /// 推送到手机
+    /// 手机控制台地址：写进推送里，点通知直接进控制台
+    ///
+    /// 优先用用户配的 publicUrl（外网/内网穿透后的地址），
+    /// 没有就用 host:port。
+    pub fn console_url(&self) -> String {
+        let cfg = self.mobile_cfg();
+        let public_url = jstr(&cfg, "publicUrl");
+        if !public_url.is_empty() {
+            return public_url;
+        }
+        let host = jstr_or(&cfg, "host", "127.0.0.1");
+        let port = cfg.get("port").and_then(|v| v.as_f64()).unwrap_or(8777.0) as i64;
+        format!("http://{}:{}/", host, port)
+    }
+
+    /// 推送到手机（自动带上控制台地址）
     pub async fn push_to_phone(&self, msg: Value) -> Value {
         let cfg = self.mobile_cfg();
         if !cfg.get("enabled").map(truthy).unwrap_or(false) {
             return json!({ "ok": false, "error": "手机联动没开" });
         }
-        let public_url = jstr(&cfg, "publicUrl");
-        let url = if !public_url.is_empty() {
-            public_url
-        } else {
-            let host = jstr_or(&cfg, "host", "127.0.0.1");
-            let port = cfg.get("port").and_then(|v| v.as_f64()).unwrap_or(8777.0) as i64;
-            format!("http://{}:{}/", host, port)
-        };
         let mut merged = Map::new();
-        merged.insert("url".into(), json!(url));
+        merged.insert("url".into(), json!(self.console_url()));
         if let Some(obj) = msg.as_object() {
             for (k, v) in obj {
                 merged.insert(k.clone(), v.clone());
@@ -270,9 +277,11 @@ impl RemoteCtx {
             // 「Stop」事件也会迟迟不返回。
             let cfg = self.mobile_cfg();
             let app = self.app.clone();
+            // 带上控制台地址：点通知直接进控制台，在手机上给会话下指令
             let payload = json!({
                 "title": title, "body": text, "level": level,
-                "tags": "robot", "group": "AgentHub"
+                "tags": "robot", "group": "AgentHub",
+                "url": self.console_url()
             });
             let title_bg = title.clone();
             tauri::async_runtime::spawn(async move {
@@ -320,6 +329,42 @@ impl RemoteCtx {
             .copied()
             .or_else(|| sessions.last())
             .cloned();
+
+        // 目标会话已经退出了 → 先把它恢复回来，再把命令发进去。
+        // （手机上点「继续」或直接发指令时，常常会话还没在跑）
+        let mut target = target;
+        if let Some(t) = &target {
+            if jstr(t, "status") != "running" {
+                let id = jstr(t, "id");
+                let resumed = {
+                    let mut m = lock_safe(&self.manager);
+                    m.resume(&id, None, None)
+                };
+                match resumed {
+                    Ok(v) if !v.is_null() => {
+                        // 恢复成功 → 用新的会话信息当目标
+                        let fresh = {
+                            let views2 = {
+                                let m = lock_safe(&self.manager);
+                                m.list()
+                            };
+                            as_array(Some(&views2))
+                                .into_iter()
+                                .find(|x| jstr(x, "id") == id)
+                        };
+                        if let Some(f) = fresh {
+                            target = Some(f);
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(err) => {
+                        return self
+                            .reply(format!("恢复会话失败：{}", err))
+                            .await;
+                    }
+                }
+            }
+        }
 
         // 状态
         if matches!(cmd.to_lowercase().as_str(), "状态" | "status" | "ls" | "列表") {
@@ -532,6 +577,27 @@ async fn api_session_input(
     Json(json!({ "ok": ok, "error": if ok { "" } else { "会话不在了" } }))
 }
 
+/// 恢复一个已退出的会话（原地接回上次的对话）
+async fn api_session_resume(
+    State(ctx): State<Arc<RemoteCtx>>,
+    Path(id): Path<String>,
+) -> Json<Value> {
+    let res = {
+        let mut m = lock_safe(&ctx.manager);
+        m.resume(&id, None, None)
+    };
+    match res {
+        Ok(v) => {
+            if v.is_null() {
+                Json(json!({ "ok": false, "error": "会话不存在" }))
+            } else {
+                Json(json!({ "ok": true, "session": summary(&v) }))
+            }
+        }
+        Err(err) => Json(json!({ "ok": false, "error": err })),
+    }
+}
+
 async fn api_session_stop(
     State(ctx): State<Arc<RemoteCtx>>,
     Path(id): Path<String>,
@@ -668,6 +734,7 @@ pub fn start_server(
         .route("/api/sessions/{id}", get(api_session_detail))
         .route("/api/sessions/{id}/input", post(api_session_input))
         .route("/api/sessions/{id}/stop", post(api_session_stop))
+        .route("/api/sessions/{id}/resume", post(api_session_resume))
         .route("/api/command", post(api_command))
         .route("/api/hook", post(api_hook))
         .route("/api/events", get(api_events))

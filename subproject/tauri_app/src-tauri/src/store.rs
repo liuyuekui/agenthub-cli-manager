@@ -50,7 +50,9 @@ fn default_settings() -> Value {
         "activeSupplierId": "",
         "pinnedLaunches": [],
         "mobile": default_mobile(),
-        "terminalFontSize": 13
+        "terminalFontSize": 13,
+        // 启动时自动恢复上次跑着的会话（把对话接上）
+        "autoResume": true
     })
 }
 

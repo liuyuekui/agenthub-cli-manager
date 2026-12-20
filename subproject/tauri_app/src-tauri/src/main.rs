@@ -46,7 +46,7 @@ fn data_dir() -> PathBuf {
  * `%APPDATA%\AgentHub\agenthub.log`，并在界面上弹一条提示。
  */
 fn install_panic_hook(app: tauri::AppHandle) {
-    let log_path = data_dir().join("agenthub.log");
+    let log_path = log_file_path();
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let msg = format!(
@@ -61,16 +61,7 @@ fn install_panic_hook(app: tauri::AppHandle) {
                 .map(|l| format!("  at {}:{}:{}", l.file(), l.line(), l.column()))
                 .unwrap_or_default(),
         );
-        let _ = std::fs::create_dir_all(log_path.parent().unwrap_or(&data_dir()));
-        // 追加写，保留历史
-        if let Ok(mut f) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&log_path)
-        {
-            use std::io::Write;
-            let _ = writeln!(f, "{msg}");
-        }
+        log_line(&msg);
         default_hook(info);
         // 界面提示：让用户知道出事了，而不是「闪退」
         let _ = app.emit(
@@ -576,6 +567,11 @@ fn projects_remove(state: State<'_, AppState>, req: Value) -> Value {
 /* ================================================================== */
 
 fn main() {
+    // reqwest 会自动读环境变量里的 HTTPS_PROXY（Clash Verge 指向 127.0.0.1:7897），
+    // 而那些站点在 Clash 里是直连规则 —— 走代理会 TLS 握手失败。
+    // 这里先摘掉这些变量，要用代理再显式设 AGENTHUB_PROXY。
+    notify::disable_env_proxy();
+
     let builder = tauri::Builder::default();
 
     // 单实例：重复启动只聚焦已有窗口。
@@ -658,6 +654,35 @@ fn main() {
             {
                 let mut m = lock_safe(&manager);
                 m.bind_self(Arc::downgrade(&manager));
+            }
+
+            // 自动恢复上次跑着的会话：把对话接上，不用手动点一下。
+            // 延后启动，等 WebView 起来（PTY 的尺寸要和终端实际尺寸一致）。
+            {
+                let mgr = manager.clone();
+                let store_for_resume = store.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(1500));
+                    // 用户可以在设置里关掉自动恢复
+                    let enabled = {
+                        let st = store_for_resume.get_settings();
+                        st.get("autoResume").map(truthy).unwrap_or(true)
+                    };
+                    if !enabled {
+                        return;
+                    }
+                    let resumed = {
+                        let mut m = lock_safe(&mgr);
+                        m.auto_resume()
+                    };
+                    if !resumed.is_empty() {
+                        crate::util::log_line(&format!(
+                            "自动恢复会话 {} 个: {}",
+                            resumed.len(),
+                            resumed.join(", ")
+                        ));
+                    }
+                });
             }
 
             let state = AppState {

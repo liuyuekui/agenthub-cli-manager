@@ -55,6 +55,8 @@ pub struct Session {
     pub gen: u64,
     pub model_switch_log: Vec<Value>,
     pub removed: bool,
+    /// 上次退出时这个会话是不是在跑 —— 启动时据此自动恢复
+    pub was_running: bool,
     pub proc: Option<ProcHandle>,
 }
 
@@ -232,6 +234,7 @@ impl SessionManager {
                 supplier_id: jstr(x, "supplierId"),
                 supplier: None,
                 status: "exited".to_string(),
+                was_running: x.get("wasRunning").map(truthy).unwrap_or(false),
                 pid: None,
                 started_at: x.get("startedAt").and_then(|v| v.as_i64()).unwrap_or(0),
                 last_activity_at: x.get("lastActivityAt").and_then(|v| v.as_i64()).unwrap_or(0),
@@ -272,6 +275,7 @@ impl SessionManager {
                 "startedAt": s.started_at,
                 "lastActivityAt": s.last_activity_at,
                 "status": status,
+                "wasRunning": s.status == "running",
                 "exitCode": s.exit_code,
                 "modelSwitchLog": log,
                 "output": tail_str(&s.output, SAVED_OUTPUT)
@@ -402,6 +406,7 @@ impl SessionManager {
             supplier_id,
             supplier,
             status: "running".to_string(),
+            was_running: true,
             pid: None,
             started_at: now,
             last_activity_at: now,
@@ -671,6 +676,24 @@ impl SessionManager {
         Ok(self.public_view(&self.sessions[idx]))
     }
 
+    /// 进程是不是「刚启动就退出了」？
+    ///
+    /// 用来发现「Session ID already in use」这类秒退错误：
+    /// 启动后不到 2 秒就退出、且退出码非 0。
+    fn exited_immediately(&self, idx: usize) -> bool {
+        let Some(s) = self.sessions.get(idx) else { return false };
+        if s.status != "exited" {
+            return false;
+        }
+        let code = s.exit_code.unwrap_or(0);
+        if code == 0 {
+            return false;
+        }
+        let started = s.started_at;
+        let ended = s.last_activity_at;
+        ended.saturating_sub(started) < 2000
+    }
+
     fn resumable(&self, s: &Session) -> bool {
         if s.tool != "claude" && s.tool != "codex" {
             return false;
@@ -712,6 +735,21 @@ impl SessionManager {
             s.exit_code = None;
         }
         self.launch(idx)?;
+        // 秒退检测：Claude Code 报「Session ID ... is already in use」时会立刻退出。
+        // 这种情况（重启时旧进程还没退干净）换一个全新的 UUID 重来一次，
+        // 否则「自动恢复」就会静默失败，对话接不上。
+        if resumed_flag && self.exited_immediately(idx) {
+            let fresh = uuid::Uuid::new_v4().to_string();
+            if let Some(s) = self.sessions.get_mut(idx) {
+                s.cli_session_id = fresh;
+                s.resume_id = String::new();
+            }
+            // 旧进程退干净了再试
+            std::thread::sleep(std::time::Duration::from_millis(1200));
+            if let Err(err) = self.launch(idx) {
+                eprintln!("[agenthub] 自动恢复重试失败: {err}");
+            }
+        }
         {
             let s = &mut self.sessions[idx];
             s.model_switch_log.push(json!({
@@ -866,6 +904,48 @@ impl SessionManager {
         self.emit(json!({ "type": "removed", "id": id }));
         self.save_now();
         true
+    }
+
+    /**
+     * 启动时自动把上次跑着的会话恢复回来。
+     *
+     * 场景：AgentHub 开着会话 A（Claude Code 正在跑），用户关掉应用 / 应用崩溃。
+     * 下次打开时，如果只是把会话列出来标成「已退出」，对话就断了 ——
+     * 得手动点一下、重新 --resume 才能接上。
+     *
+     * 这里自动做：把存档里 was_running 的会话用 --resume 拉起来，
+     * CLI 接着上次的对话继续跑（会话 ID 不变，对话不断）。
+     *
+     * 只会恢复「有对话内容」的会话；没有内容的新会话不恢复
+     * （否则 --resume 会报 "No conversation found"）。
+     */
+    pub fn auto_resume(&mut self) -> Vec<String> {
+        let mut resumed: Vec<String> = Vec::new();
+        let candidates: Vec<String> = self
+            .sessions
+            .iter()
+            .filter(|s| s.was_running && s.status == "exited" && !s.cli_session_id.is_empty())
+            .map(|s| s.id.clone())
+            .collect();
+        for id in candidates {
+            // 没有对话内容 → 不恢复（新会话，--resume 会报错）
+            if !self.resumable_by_id(&id) {
+                continue;
+            }
+            // resume() 内部会：找供应商 → 判断有没有上文 → 带 --resume 拉起
+            match self.resume(&id, None, None) {
+                Ok(_) => resumed.push(id),
+                Err(err) => eprintln!("[agenthub] 自动恢复会话 {id} 失败: {err}"),
+            }
+        }
+        resumed
+    }
+
+    fn resumable_by_id(&self, id: &str) -> bool {
+        match self.sessions.iter().find(|s| s.id == id) {
+            Some(s) => self.resumable(s),
+            None => false,
+        }
     }
 
     pub fn kill_all(&mut self) {

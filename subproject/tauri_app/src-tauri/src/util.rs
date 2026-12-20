@@ -160,3 +160,33 @@ pub fn strip_ansi(text: &str) -> String {
     }
     out
 }
+
+/** 往日志文件追加一行：%APPDATA%\AgentHub\agenthub.log
+ *
+ * GUI 程序（windows_subsystem="windows"）没有 stderr，
+ * 任何要排查的问题都得落到文件里。
+ */
+pub fn log_line(msg: &str) {
+    let path = log_file_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        use std::io::Write;
+        let _ = writeln!(f, "[{}] {}", now_ms(), msg);
+    }
+}
+
+/** 日志文件路径 */
+pub fn log_file_path() -> std::path::PathBuf {
+    let dir = if let Ok(appdata) = std::env::var("APPDATA") {
+        if !appdata.is_empty() {
+            std::path::PathBuf::from(appdata).join("AgentHub")
+        } else {
+            home_dir().join(".config").join("AgentHub")
+        }
+    } else {
+        home_dir().join(".config").join("AgentHub")
+    };
+    dir.join("agenthub.log")
+}
