@@ -360,13 +360,48 @@ button, input, select, textarea { font-family: inherit; font-size: inherit; colo
 .sidebar-list { flex: 1; overflow: auto; padding: 2px 8px 14px; }
 
 .group-label {
-  display: flex; align-items: center; gap: 6px;
+  display: flex; align-items: center; gap: 7px;
   padding: 12px 8px 6px;
   color: var(--fg-3);
   font-size: 11px;
   font-weight: 600;
   letter-spacing: .2px;
   font-family: var(--mono);
+}
+.group-label .gl-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: rtl;            /* 省略号在左边：路径的尾部（最有信息量）才不会被砍掉 */
+  text-align: left;
+}
+.group-label .gl-count {
+  flex: 0 0 auto;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--bg-3);
+  color: var(--fg-2);
+  font-size: 10px;
+  line-height: 15px;
+  letter-spacing: 0;
+}
+.group-label .gl-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.group-label .gl-count {
+  flex: 0 0 auto;
+  margin-left: auto;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--bg-3);
+  color: var(--fg-3);
+  font-size: 9.5px;
+  font-weight: 500;
+  letter-spacing: 0;
 }
 
 .item {
@@ -402,12 +437,45 @@ button, input, select, textarea { font-family: inherit; font-size: inherit; colo
 }
 .item.active .t1 { color: #fff; }
 .item .t2 {
-  display: block;
+  display: flex;
+  align-items: center;
+  gap: 5px;
   margin-top: 1px;
   font-size: 11px;
   color: var(--fg-2);
   font-family: var(--mono);
+  white-space: nowrap; overflow: hidden;
+}
+/* 路径行：省略号在左边（尾部才是有信息量的部分），用 rtl 实现 */
+.item .t2.is-path {
+  display: flex; align-items: center; gap: 5px;
+  margin-top: 1px;
+  font-size: 11px;
+  color: var(--fg-3);
+  direction: rtl;              /* 省略号落在左边：尾部才是有辨识度的部分 */
+  text-align: left;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.item .t2.is-path .t2-main {
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+/* 备注行：用户自己写的，最有辨识度 —— 用暖色区分 */
+.item .t2.is-note {
+  display: flex; align-items: center; gap: 5px;
+  margin-top: 1px;
+  font-size: 11px;
+  color: var(--warn);
+  opacity: .95;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.item .t2.is-note::before {
+  content: "";
+  flex: 0 0 auto;
+  width: 5px; height: 5px;
+  border-radius: 2px;
+  background: currentColor;
+  opacity: .75;
 }
 .item .badge {
   flex: 0 0 auto;
@@ -1003,27 +1071,16 @@ button, input, select, textarea { font-family: inherit; font-size: inherit; colo
 /* ---- 会话列表：模型 + 备注 （同目录多会话便于区分） ---- */
 
 .item .t1 { display: flex; align-items: baseline; gap: 6px; position: relative; }
-.item .t1-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.item .t1-model {
-  flex: 0 0 auto;
-  font-size: 9.5px;
-  font-family: var(--mono);
-  color: var(--fg-3);
-  border: 1px solid var(--line);
-  border-radius: 4px;
-  padding: 0 4px;
-  line-height: 1.5;
-  max-width: 112px;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
-.item .t3 {
-  display: flex; align-items: center; gap: 4px;
-  margin-top: 3px;
-  font-size: 11px;
-  color: var(--warn);
-  opacity: .92;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-}
+.item .t1-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 同目录多会话时主行的时间戳（区分「哪个是刚跑的」） */
+/* 副行主文本（备注/路径）：吃掉剩余空间 */
+.item .t2-main { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 副行主文本：备注或路径，flex 吃掉剩余空间 */
+.item .t2-main { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 副行主文本（备注/路径）：吃掉剩余空间 */
+.item .t2-main { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 副行主文本：备注或路径，flex 吃掉剩余空间 */
+.item .t2-main { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .item .t3::before {
   content: "";
   flex: 0 0 auto;
@@ -1106,9 +1163,9 @@ button, input, select, textarea { font-family: inherit; font-size: inherit; colo
 /* 会话行的快捷启动图标：和模型标签共用同一位置，悬停时切换 */
 .launch-row {
   position: absolute;
-  right: 0;
-  top: 50%;
-  transform: translateY(-50%);
+  right: 2px;
+  top: 0;
+  transform: none;
   display: inline-flex;
   gap: 2px;
   opacity: 0;

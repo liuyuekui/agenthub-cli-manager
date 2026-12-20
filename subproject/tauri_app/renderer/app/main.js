@@ -315,22 +315,30 @@ function renderSidebar() {
       list.append(h('div', { class: 'empty-hint' }, '还没有会话。点右上角「新建会话」。'));
       return;
     }
-    // 按工作目录分组
+    // 按工作目录分组。
+    // 分组键要归一化：同一个目录写成 "C:\\Users\\..." 和 "C:/Users/..." 是同一个地方，
+    // 不归一的话会分成两组，看着像两批会话。
     const groups = new Map();
+    const dirKey = (p) => String(p || '').replace(/\\/g, '/').replace(/\/$/, '').toLowerCase();
     for (const s of sessions) {
-      const key = s.cwd || '未知目录';
+      const key = dirKey(s.cwd) || '未知目录';
       if (!groups.has(key)) groups.set(key, []);
       groups.get(key).push(s);
     }
     const items = [];
     for (const [dir, group] of groups) {
       const gkey = 'g:' + dir;
+      // 同目录的会话按启动时间排序：老的在上，新的在下
+      const ordered = group.slice().sort((a, b) => (a.startedAt || 0) - (b.startedAt || 0));
       items.push({
         key: gkey,
         el: h('div', { class: 'group-label', dataset: { flipKey: gkey } },
-          h('span', {}, shortPath(dir, 2))),
+          h('span', { class: 'gl-name' }, shortPath(dir, 2)),
+          h('span', { class: 'gl-count' }, String(ordered.length))),
       });
-      for (const s of group) items.push(sessionEntry(s));
+      for (const s of ordered) {
+        items.push(sessionEntry(s));
+      }
     }
     syncList(list, items);
     return;
@@ -421,23 +429,80 @@ function setCount(el, n) {
  * 会话行条目（可复用）：同一个 key 时原地更新内容，不重建 DOM。
  * 之前每次都重建，导致滚动位置归零、hover 丢失、动画无从播放。
  */
-function sessionEntry(s) {
+/**
+ * 模型名 → 侧栏上的短标签。
+ *
+ * 「MiniMax-M3.1-Flash」在 74px 里塞不下，
+ * 去掉厂商前缀（MiniMax- / deepseek-ai/）后短一截。
+ */
+function shortModelLabel(model) {
+  if (!model) return '';
+  let m = String(model);
+  m = m.replace(/^[a-z0-9-]+\/[^/]+\//i, '');   // deepseek-ai/DeepSeek-V3.2 → DeepSeek-V3.2
+  m = m.replace(/^(minimax|anthropic|openai|google|meta|mistral)-/i, '');
+  return m;
+}
+
+
+/**
+ * 路径 → 侧栏上的短标签。
+ *
+ * 关键点：**省略号在左边**，保留路径尾部 —— 尾部才是有辨识度的部分
+ * （「…/myprojects/agenthub」比「C:/Users/Admini… 」有用得多）。
+ * 另外把 home 目录换成「~」，省地方。
+ */
+function pathTailLabel(cwd) {
+  if (!cwd) return '';
+  let p = String(cwd).replace(/\\/g, '/');
+  const home = String((window.api && window.api.userHome) || '').replace(/\\/g, '/');
+  if (home && p.toLowerCase().startsWith(home.toLowerCase())) {
+    p = '~' + p.slice(home.length);
+  }
+  const parts = p.split('/').filter(Boolean);
+  const drive = parts[0] && /^[A-Za-z]:$/.test(parts[0]) ? parts.shift() + '/' : '';
+  if (!parts.length) return drive || p;
+  if (parts.length <= 2) return drive + parts.join('/');
+  return drive + '…/' + parts.slice(-2).join('/');
+}
+
+/**
+ * 会话行。
+ *
+ * 显示策略（参考 Antigravity / VS Code / Warp）：
+ *   主行 = 项目名 + 时间戳（同目录多个会话时才有）+ 模型
+ *          —— 项目名是「目录 basename」，同名会话靠时间区分
+ *   副行 = 备注（用户自己写的，最有辨识度）优先；没有备注才显示相对路径
+ *   完整路径 / 模型 / 会话 ID → 放 tooltip（VS Code / JetBrains 的做法）
+ *
+ * @param {Object} s 会话
+ * @param {{showTime?:boolean}} ctx 同目录是否还有其他会话
+ */
+function sessionEntry(s, ctx = {}) {
   const note = String(s.note || '').trim();
+  const pathTail = pathTailLabel(s.cwd);
   const item = h('button', {
     class: 'item' + (s.id === state.activeId ? ' active' : '') + (state.unread.has(s.id) ? ' unread' : ''),
-    title: note ? s.cwd + '\n备注：' + note : s.cwd,
+    title: [
+      s.cwd,
+      s.model ? '模型：' + s.model : '',
+      note ? '备注：' + note : '',
+      '启动：' + (s.startedAt ? new Date(s.startedAt).toLocaleString('zh-CN') : '—'),
+    ].filter(Boolean).join('\n'),
     dataset: { sid: s.id, flipKey: 's:' + s.id },
   },
     h('span', { class: 'dot ' + s.status }),
     h('span', { class: 'body-txt' },
       h('span', { class: 't1' },
         h('span', { class: 't1-name' }, s.name),
-        // 模型标签与启动图标占同一个位置：平时看模型，悬停变启动图标
-        h('span', { class: 't1-model' }, s.model || ''),
+        // 启动图标：悬停才显现（平时右侧留白，主行更干净）
         launchIcons(s.cwd, s.supplierId, s.model)),
-      h('span', { class: 't2' }, shortPath(s.cwd, 2)),
-      // 备注单独一行：同一目录下多个会话靠它区分
-      h('span', { class: 't3', title: note }, note)),
+      // 副行：备注优先（最有辨识度）；模型标签移到副行，给项目名让出空间
+      note
+        ? h('span', { class: 't2 is-note', title: note },
+            h('span', { class: 't2-main' }, note),
+            h('span', { class: 't2-model', title: s.model || '' }, shortModelLabel(s.model)))
+        : h('span', { class: 't2 is-path', title: s.cwd },
+            h('span', { class: 't2-main' }, pathTail))),
     pushBell(s),
     h('span', { class: 'badge ' + s.tool }, s.tool === 'cmd' ? 'cmd' : s.tool));
   item.addEventListener('click', () => openSession(s.id));
@@ -460,15 +525,20 @@ function sessionEntry(s) {
         + (state.unread.has(s.id) ? ' unread' : '');
       const dot = el.querySelector('.dot');
       if (dot) dot.className = 'dot ' + s.status;
-      // 模型标签（悬停时才显示）
-      const model = el.querySelector('.t1-model');
-      if (model) model.textContent = s.model || '';
-      // 备注
-      const t3 = el.querySelector('.t3');
-      if (t3) {
-        t3.textContent = note;
-        t3.title = note;
-        t3.style.display = note ? '' : 'none';
+      // 副行：备注优先，没有就退回路径（会话可能被改名/改备注）
+      const t2 = el.querySelector('.t2');
+      if (t2) {
+        t2.className = note ? 't2 is-note' : 't2 is-path';
+        t2.title = note;
+        const main2 = t2.querySelector('.t2-main');
+        if (main2) main2.textContent = note ? note : pathTail;
+        const m2 = t2.querySelector('.t2-model');
+        if (m2) {
+          m2.textContent = shortModelLabel(s.model);
+          m2.title = s.model || '';
+          // 没备注时副行是路径，不显示模型标签（给路径让空间）
+          m2.style.display = note ? '' : 'none';
+        }
       }
       // 推送铃铛状态
       const bell = el.querySelector('.push-btn');

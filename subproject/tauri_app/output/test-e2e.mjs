@@ -195,7 +195,8 @@ try {
       const incr2 = await ev(`(() => {
         const list = document.querySelector('#sidebar-list');
         const row = list.querySelector('[data-sid="${sid}"]');
-        return { exists: !!row, note: row ? row.querySelector('.t3').textContent : '' };
+        const t2 = row ? row.querySelector('.t2') : null;
+        return { exists: !!row, note: t2 ? (t2.querySelector('.t2-main')?.textContent || t2.textContent || '') : '' };
       })()`);
       check('侧栏行可复用且能原地更新备注', incr2.exists && incr2.note === '侧栏复用测试',
         JSON.stringify(incr2));

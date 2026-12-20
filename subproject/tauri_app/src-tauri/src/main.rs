@@ -126,6 +126,10 @@ fn app_info(_state: State<'_, AppState>) -> Value {
         "node": Value::Null,
         "platform": "windows",
         "home": data_dir().to_string_lossy(),
+        // 用户主目录：前端用它把路径换成 "~" 开头（~\Desktop 比 C:\Users\...\Desktop 好认）
+        "userHome": home_dir().to_string_lossy(),
+        // 用户主目录：侧栏里把路径前缀换成「~」省地方
+        "userHome": util::home_dir().to_string_lossy(),
         "tools": commands::detect_tools()
     })
 }

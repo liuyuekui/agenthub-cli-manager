@@ -42,6 +42,8 @@
 
   window.api = {
     info: () => invoke('app_info', null),
+    /** 用户主目录（前端把路径换成 "~" 开头用） */
+    userHome: '',
 
     sessions: {
       list: () => invoke('sessions_list', null),
@@ -156,6 +158,11 @@
       invoke('sessions_open_console', href);
     }
   });
+
+  // 用户主目录：后端 info 里带过来（前端把长路径换成 "~" 开头）
+  invoke('app_info', null).then((info) => {
+    if (info && info.userHome) window.api.userHome = info.userHome;
+  }).catch(() => {});
 
   // ---- 自定义标题栏：无边框窗口的拖动 / 双击最大化 / 最小化 / 最大化 / 关闭 ----
   (function setupWindowControls() {
