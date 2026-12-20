@@ -797,7 +797,7 @@ function renderHead() {
   }
 
   head.append(h('div', { class: 'title' },
-    h('b', {}, s.name),
+    h('b', {}, s.customName || s.name),   // 重命名过的会话，标题也要跟着变
     h('span', {}, s.cwd)));
   head.append(h('div', { class: 'spacer' }));
 

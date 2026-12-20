@@ -64,7 +64,8 @@ function field(label, control, hint) {
   return h('div', { class: 'field' },
     h('label', {}, label),
     control,
-    hint ? h('div', { class: 'hint' }, hint) : null);
+    // hint 是静态文案，允许内联 <code> 之类的简单标签
+    hint ? h('div', { class: 'hint', html: hint }) : null);
 }
 
 const EFFORTS = [
@@ -103,9 +104,6 @@ export async function showNewSession({ settings = {}, projects = [], cwd = '', a
 
   const permChk = h('input', { type: 'checkbox', checked: state.skipPermissions });
   permChk.addEventListener('change', () => { state.skipPermissions = permChk.checked; });
-
-  const autoResumeChk = h('input', { type: 'checkbox', checked: state.autoResume });
-  autoResumeChk.addEventListener('change', () => { state.autoResume = autoResumeChk.checked; });
 
   const resumeInput = h('input', { type: 'text', value: '', placeholder: '可选：恢复某个已存在的会话 ID', spellcheck: 'false' });
   resumeInput.addEventListener('input', () => { state.resumeId = resumeInput.value.trim(); });
@@ -241,6 +239,9 @@ export async function showSettings({ settings = {}, providers = [], api }) {
 
   const permChk = h('input', { type: 'checkbox', checked: state.skipPermissions });
   permChk.addEventListener('change', () => { state.skipPermissions = permChk.checked; });
+
+  const autoResumeChk = h('input', { type: 'checkbox', checked: state.autoResume });
+  autoResumeChk.addEventListener('change', () => { state.autoResume = autoResumeChk.checked; });
 
   const baseUrlInput = mk('baseUrl', 'text', 'https://api.example.com/anthropic');
   const tokenInput = mk('token', 'password', 'sk-…');
