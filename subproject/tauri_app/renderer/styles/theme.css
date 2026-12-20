@@ -296,7 +296,7 @@ button, input, select, textarea { font-family: inherit; font-size: inherit; colo
 
 .body {
   display: grid;
-  grid-template-columns: var(--activity-w) var(--sidebar-w) 1fr;
+  grid-template-columns: var(--activity-w) var(--sidebar-w) 5px 1fr;
   min-height: 0;
 }
 
@@ -365,33 +365,7 @@ button, input, select, textarea { font-family: inherit; font-size: inherit; colo
 }
 .sidebar-list { flex: 1; overflow: auto; padding: 2px 8px 14px; }
 
-.group-label {
-  display: flex; align-items: center; gap: 7px;
-  padding: 12px 8px 6px;
-  color: var(--fg-3);
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: .2px;
-  font-family: var(--mono);
-}
-.group-label .gl-name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  direction: rtl;            /* 省略号在左边：路径的尾部（最有信息量）才不会被砍掉 */
-  text-align: left;
-}
-.group-label .gl-count {
-  flex: 0 0 auto;
-  padding: 0 5px;
-  border-radius: 999px;
-  background: var(--bg-3);
-  color: var(--fg-2);
-  font-size: 10px;
-  line-height: 15px;
-  letter-spacing: 0;
-}
+
 .group-label .gl-name {
   min-width: 0;
   overflow: hidden;
@@ -416,7 +390,7 @@ button, input, select, textarea { font-family: inherit; font-size: inherit; colo
   align-items: center;
   gap: 9px;
   width: 100%;
-  padding: 7px 9px;
+  padding: 9px 10px;
   margin-bottom: 2px;
   border: 1px solid transparent;
   border-radius: var(--radius);
@@ -483,25 +457,8 @@ button, input, select, textarea { font-family: inherit; font-size: inherit; colo
   background: currentColor;
   opacity: .75;
 }
-.item .badge {
-  flex: 0 0 auto;
-  padding: 1px 6px;
-  border-radius: 4px;
-  font-size: 10px;
-  font-family: var(--mono);
-  background: var(--bg-3);
-  color: var(--fg-2);
-}
-.item .badge.claude { background: rgba(217, 119, 87, .16); color: #e79b7c; }
-.item .badge.codex { background: rgba(138, 180, 248, .16); color: #9ec1ff; }
 
-.empty-hint {
-  padding: 26px 16px;
-  color: var(--fg-3);
-  text-align: center;
-  font-size: 12px;
-  line-height: 1.9;
-}
+
 
 /* ---------------- 主区域 ---------------- */
 
@@ -1076,25 +1033,13 @@ button, input, select, textarea { font-family: inherit; font-size: inherit; colo
 
 /* ---- 会话列表：模型 + 备注 （同目录多会话便于区分） ---- */
 
-.item .t1 { display: flex; align-items: baseline; gap: 6px; position: relative; }
+.item .t1 { display: flex; align-items: center; gap: 8px; position: relative; min-width: 0; }
 .item .t1-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* 同目录多会话时主行的时间戳（区分「哪个是刚跑的」） */
 /* 副行主文本（备注/路径）：吃掉剩余空间 */
 .item .t2-main { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* 副行主文本：备注或路径，flex 吃掉剩余空间 */
-.item .t2-main { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* 副行主文本（备注/路径）：吃掉剩余空间 */
-.item .t2-main { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* 副行主文本：备注或路径，flex 吃掉剩余空间 */
-.item .t2-main { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.item .t3::before {
-  content: "";
-  flex: 0 0 auto;
-  width: 6px; height: 6px;
-  border-radius: 2px;
-  background: currentColor;
-  opacity: .7;
-}
+/* 模型标签：用供应商里配的模型颜色，和备注的暖色区分开 */
+
 .item.active .t3 { color: #f0c674; }
 
 /* ---- 甘特图时间尺度 ---- */
@@ -1666,3 +1611,97 @@ button, input, select, textarea { font-family: inherit; font-size: inherit; colo
 /* 行间分隔线：内缩，不顶到容器边（iOS 表格的样子） */
 .ios-group .item.sep-top { box-shadow: inset 0 1px 0 var(--line); }
 .ios-group .item.sep-top.active { box-shadow: inset 3px 0 0 var(--accent), inset 0 1px 0 var(--line); }
+
+/* ---- 侧栏宽度调节条 ---- */
+.splitter {
+  cursor: col-resize;
+  background: transparent;
+  position: relative;
+  transition: background .18s var(--ease-ios);
+}
+.splitter::after {
+  content: "";
+  position: absolute;
+  left: 2px; top: 0; bottom: 0;
+  width: 1px;
+  background: var(--line);
+  transition: background .18s var(--ease-ios), width .18s var(--ease-ios);
+}
+.splitter:hover::after, .splitter.dragging::after {
+  background: var(--accent);
+  width: 2px;
+  left: 1.5px;
+}
+body.resizing { cursor: col-resize; user-select: none; }
+
+/* ==================================================================
+   侧栏行的细节：色点、组标题、行高
+   ================================================================== */
+
+/* 模型色点：用供应商里配的模型颜色，和备注的暖色区分开 */
+.item .t2-dot {
+  flex: 0 0 auto;
+  width: 6px; height: 6px;
+  margin-left: 10px;
+  border-radius: 50%;
+  background: var(--fg-3);
+  opacity: .85;
+  transition: transform .2s var(--ease-ios), opacity .2s var(--ease-ios);
+}
+.item:hover .t2-dot { transform: scale(1.25); }
+
+/* 工具色点：claude 橙 / codex 蓝 / cmd 灰 */
+.item .tool-dot {
+  flex: 0 0 auto;
+  width: 5px; height: 5px;
+  margin-left: 7px;
+  border-radius: 50%;
+  background: var(--fg-3);
+  opacity: .55;
+}
+.item .tool-dot.claude { background: #d97757; }
+.item .tool-dot.codex { background: #8ab4f8; }
+.item .tool-dot.cmd { background: #6d7686; }
+
+/* 组标题：iOS 的小节标题（大字距、细体、灰） */
+.group-label {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 16px 12px 8px;
+  color: var(--fg-3);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: .8px;
+  text-transform: uppercase;
+  font-family: var(--font);
+}
+.group-label .gl-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.group-label .gl-count {
+  flex: 0 0 auto;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--bg-3);
+  color: var(--fg-3);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+
+/* 行内主标题：稍大一点、有字重 */
+.item .t1-name {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--fg-0);
+  letter-spacing: .1px;
+}
+.item.active .t1-name { color: #fff; }
+
+/* 副行（备注）：比主标题小一号，颜色更柔 */
+.item .t2.is-note { color: #e3b341; opacity: .95; }
+.item .t2.is-note .t2-main { font-weight: 500; }

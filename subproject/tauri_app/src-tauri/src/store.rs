@@ -52,7 +52,9 @@ fn default_settings() -> Value {
         "mobile": default_mobile(),
         "terminalFontSize": 13,
         // 启动时自动恢复上次跑着的会话（把对话接上）
-        "autoResume": true
+        "autoResume": true,
+        // 侧栏宽度（可拖动调整）
+        "sidebarWidth": 320
     })
 }
 
@@ -295,28 +297,11 @@ impl Store {
         text
     }
 
-    pub fn seed_note_from_cwd(&self, id: &str, cwd: &str) {
-        if id.is_empty() || cwd.is_empty() {
-            return;
-        }
-        let mut d = lock_safe(&self.data);
-        let has_own = d
-            .get("notes")
-            .and_then(|n| n.as_object())
-            .map(|n| n.contains_key(id))
-            .unwrap_or(false);
-        if has_own {
-            return;
-        }
-        let def = d
-            .get("notes")
-            .and_then(|n| n.get(&note_key_for_cwd(cwd)))
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        if !def.is_empty() {
-            d["notes"][id] = json!(def);
-        }
+    /// 新会话本来该继承目录默认备注 —— 但那会让「你没写过备注」的会话
+    /// 也显示上一条备注（同目录下开几个会话就全是同一个备注），分不清。
+    /// 所以这里**不再自动继承**：备注只在该会话自己被写过时才显示。
+    pub fn seed_note_from_cwd(&self, _id: &str, _cwd: &str) {
+        // 故意留空：见上面的说明
     }
 
     /* ---------------------------- 工程目录 ---------------------------- */

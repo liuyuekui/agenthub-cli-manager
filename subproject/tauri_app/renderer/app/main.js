@@ -6,6 +6,7 @@ import { showNewSession, showSettings, showSupplierDialog } from './dialog.js';
 import { icon } from './icons.js';
 import { syncList, resetList, countUp, flip } from './dom.js';
 import { openPalette } from './palette.js';
+import { setupSplitter, applySidebarWidth } from './splitter.js';
 
 const api = window.api;
 
@@ -86,6 +87,18 @@ async function init() {
   state.pins = await api.pins.list();
   state.info = await api.info();
   state.tools = state.info.tools || {};
+
+  // 侧栏宽度：先按设置恢复，再装拖拽条
+  const savedW = Number(state.settings.sidebarWidth) || 0;
+  if (savedW) applySidebarWidth(savedW);
+  setupSplitter((w) => {
+    // 存设置（节流：拖动过程中别写太多次）
+    state.settings.sidebarWidth = w;
+    clearTimeout(window.__sidebarSaveTimer);
+    window.__sidebarSaveTimer = setTimeout(() => {
+      api.settings.save({ sidebarWidth: w }).catch(() => {});
+    }, 400);
+  });
 
   // 填充图标
   $$('[data-icon]').forEach((el) => { el.innerHTML = icon(el.dataset.icon); });
@@ -177,6 +190,27 @@ function switchView(view) {
 }
 
 /** 模型名 → 颜色（来自供应商配置，甘特图和用量图共用） */
+/**
+ * 路径 → 项目名（最后一个目录段）
+ */
+function projectName(dir) {
+  const parts = String(dir || '').replace(/\\/g, '/').split('/').filter(Boolean);
+  return parts.length ? parts[parts.length - 1] : (dir || '');
+}
+
+/**
+ * 十六进制颜色 → rgba（模型色点用淡色，不抢备注的暖色）
+ */
+function softColor(hex, alpha) {
+  const s = String(hex || '').trim();
+  const hit = s.match(/^#?([0-9a-f]{6})$/i) || s.match(/^#?([0-9a-f]{3})$/i);
+  if (!hit) return '';
+  let h = hit[1];
+  if (h.length === 3) h = h.split('').map((c) => c + c).join('');
+  const n = parseInt(h, 16);
+  return 'rgba(' + ((n >> 16) & 255) + ', ' + ((n >> 8) & 255) + ', ' + (n & 255) + ', ' + alpha + ')';
+}
+
 function modelColors() {
   const map = {};
   for (const s of state.suppliers) {
@@ -334,7 +368,8 @@ function renderSidebar() {
       items.push({
         key: gkey,
         el: h('div', { class: 'group-label', dataset: { flipKey: gkey } },
-          h('span', { class: 'gl-name' }, shortPath(dir, 2)),
+          // 组标题用项目名（目录 basename），不是一长串路径
+          h('span', { class: 'gl-name', title: dir }, projectName(dir)),
           h('span', { class: 'gl-count' }, String(ordered.length))),
       });
       // iOS 风格：同组的会话装进一个圆角容器，行与行之间是内缩的分隔线
@@ -515,15 +550,24 @@ function sessionEntry(s, ctx = {}) {
         h('span', { class: 't1-name' }, s.customName || s.name),
         // 启动图标：悬停才显现（平时右侧留白，主行更干净）
         launchIcons(s.cwd, s.supplierId, s.model)),
-      // 副行：备注优先（最有辨识度）；模型标签移到副行，给项目名让出空间
+      // 副行：备注优先（最有辨识度）；模型收成一个色点，工具色点放主行
       note
         ? h('span', { class: 't2 is-note', title: note },
             h('span', { class: 't2-main' }, note),
-            h('span', { class: 't2-model', title: s.model || '' }, shortModelLabel(s.model)))
+            h('span', {
+              class: 't2-dot',
+              title: s.model || '',
+              style: s.modelColor ? { background: softColor(s.modelColor, .85) } : {},
+            }))
         : h('span', { class: 't2 is-path', title: s.cwd },
-            h('span', { class: 't2-main' }, pathTail))),
+            h('span', { class: 't2-main' }, pathTail),
+            h('span', {
+              class: 't2-dot',
+              title: s.model || '',
+              style: s.modelColor ? { background: softColor(s.modelColor, .85) } : {},
+            }))),
     pushBell(s),
-    h('span', { class: 'badge ' + s.tool }, s.tool === 'cmd' ? 'cmd' : s.tool));
+    h('span', { class: 'tool-dot ' + s.tool, title: s.tool }));
   item.addEventListener('click', () => openSession(s.id));
   item.addEventListener('contextmenu', (e) => {
     e.preventDefault();
@@ -1343,6 +1387,8 @@ async function openSettings() {
   });
   if (!patch) return;
   state.settings = await api.settings.save(patch);
+  // 保存后重新拉一份：settings.save 是浅合并，但 state 里可能有旧值
+  state.settings = await api.settings.get();
   state.providers = await api.providers.list();
   state.suppliers = state.providers;
   state.settings = await api.settings.get();

@@ -69,6 +69,15 @@ cargo build --release --manifest-path subproject/tauri_app/src-tauri/Cargo.toml
 | `src/notify.js` | `src-tauri/src/notify.rs`（fetch → reqwest） |
 | `src/remote.js` | `src-tauri/src/remote.rs`（node:http → axum，SSE 用 broadcast） |
 
+## 界面
+
+- **侧栏会话行**：主行是会话标题（自定义名优先），副行是备注（没有才显示相对路径）；
+  模型与工具收成小色点，完整路径 / 模型 / 启动时间在 tooltip 里。
+- **iOS 风格**：弹簧曲线、按压软缩放、毛玻璃标题栏、分组列表圆角容器 + 内缩分隔线。
+- **侧栏宽度可调**：拖中间分隔条，双击恢复默认。
+- **会话可改名**：侧栏右键「重命名…」。
+- **启动自动恢复**：上次跑着的会话会用 `--resume` 接回来，对话不断。
+
 ## 说明
 
 - Windows 上 npm 全局 CLI（`claude` / `codex`）是 `.cmd` 垫片，CreateProcess 不能直接执行；
