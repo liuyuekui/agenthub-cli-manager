@@ -1639,6 +1639,20 @@ body.resizing { cursor: col-resize; user-select: none; }
    ================================================================== */
 
 /* 模型色点：用供应商里配的模型颜色，和备注的暖色区分开 */
+.item .t1-score {
+  flex: 0 0 auto;
+  margin-left: 6px;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--bg-3);
+  color: var(--warn);
+  font-size: 9.5px;
+  line-height: 1.5;
+  font-family: var(--mono);
+}
+/* 停用的供应商：色点变灰 */
+.item .tool-dot.off { background: var(--fg-3); opacity: .35; }
+
 .item .t2-dot {
   flex: 0 0 auto;
   width: 6px; height: 6px;

@@ -1,4 +1,5 @@
 import { $, $$, h, toast, fmtClock, shortPath } from './util.js';
+import { fmtNum } from './format.js';
 import { TerminalManager } from './terminal.js';
 import { renderTimeline } from './timeline.js';
 import { renderOverview, renderChat, renderWelcome, renderSuppliers, renderUsage, renderQuota } from './panels.js';
@@ -190,6 +191,17 @@ function switchView(view) {
 }
 
 /** 模型名 → 颜色（来自供应商配置，甘特图和用量图共用） */
+/**
+ * 路径 → 父目录（工程目录视图用：主行已是项目名，副行给「它在哪儿」）
+ */
+function parentDirLabel(dir) {
+  const parts = String(dir || '').replace(/\\/g, '/').split('/').filter(Boolean);
+  if (parts.length <= 1) return dir || '';
+  const parent = parts.slice(0, -1).join('/');
+  const tail = parts.slice(-2, -1).join('/');
+  return tail ? '…/' + tail : parent;
+}
+
 /**
  * 路径 → 项目名（最后一个目录段）
  */
@@ -391,18 +403,28 @@ function renderSidebar() {
       list.append(h('div', { class: 'empty-hint' }, '还没有常用目录。点右上角「打开目录」。'));
       return;
     }
-    syncList(list, state.projects.map((p) => {
+    // 和会话视图一致：圆角容器 + 内缩分隔线
+    const box = h('div', { class: 'ios-group' });
+    state.projects.forEach((p, idx) => {
       const key = 'p:' + p.path;
-      return {
-        key,
-        el: h('button', { class: 'item', title: p.path, dataset: { flipKey: key } },
-          h('span', { class: 'dot running' }),
-          h('span', { class: 'body-txt' },
-            h('span', { class: 't1' }, p.name),
-            h('span', { class: 't2' }, p.path)),
-          launchIcons(p.path, state.activeSupplierId, '')),
-      };
-    }));
+      const item = h('button', { class: 'item' + (idx > 0 ? ' sep-top' : ''), title: p.path, dataset: { flipKey: key } },
+        h('span', { class: 'body-txt' },
+          h('span', { class: 't1' },
+            h('span', { class: 't1-name' }, p.name),
+            launchIcons(p.path, state.activeSupplierId, '')),
+          h('span', { class: 't2 is-path', title: p.path },
+            h('span', { class: 't2-main' }, parentDirLabel(p.path)),
+            h('span', { class: 't2-dot', style: { background: 'var(--accent)', opacity: .7 } }))),
+        h('span', { class: 'tool-dot cmd' }));
+      item.addEventListener('click', () => newSession(p.path));
+      item.addEventListener('contextmenu', async (e) => {
+        e.preventDefault();
+        state.projects = await api.projects.remove(p.path);
+        renderSidebar();
+      });
+      box.append(item);
+    });
+    syncList(list, [{ key: 'p:box', el: box }]);
     return;
   }
   if (state.view === 'suppliers') {
@@ -412,23 +434,37 @@ function renderSidebar() {
       list.append(h('div', { class: 'empty-hint' }, '还没有供应商。右侧点「新增供应商」，或在设置里导入。'));
       return;
     }
-    syncList(list, state.suppliers.map((s) => {
+    const box = h('div', { class: 'ios-group' });
+    state.suppliers.forEach((s, idx) => {
       const key = 's:' + s.id;
       const active = s.id === state.activeSupplierId ? ' active' : '';
-      return {
-        key,
-        el: h('button', {
-          class: 'item' + active,
-          title: s.name,
-          dataset: { flipKey: key },
-        },
-          h('span', { class: 'dot ' + (s.enabled === false ? 'exited' : 'running') }),
-          h('span', { class: 'body-txt' },
-            h('span', { class: 't1' }, s.name),
-            h('span', { class: 't2' }, (s.models || []).filter((m) => m.name).map((m) => m.name).join(' · '))),
-          s.score != null ? h('span', { class: 'badge' }, '★' + s.score) : null),
-      };
-    }));
+      const models = (s.models || []).filter((m) => m.name);
+      const item = h('button', {
+        class: 'item' + active + (idx > 0 ? ' sep-top' : ''),
+        title: s.name,
+        dataset: { flipKey: key },
+      },
+        h('span', { class: 'dot ' + (s.enabled === false ? 'exited' : 'running') }),
+        h('span', { class: 'body-txt' },
+          h('span', { class: 't1' },
+            h('span', { class: 't1-name' }, s.name),
+            s.score != null ? h('span', { class: 't1-score' }, '★' + s.score) : null),
+          h('span', { class: 't2 is-path' },
+            h('span', { class: 't2-main' }, models.map((m) => m.name).join(' · ') || '（无模型）'),
+            h('span', {
+              class: 't2-dot',
+              style: { background: models[0] && models[0].color ? softColor(models[0].color, .85) : 'var(--fg-3)' },
+            })),
+        h('span', { class: 'tool-dot ' + (s.enabled === false ? 'off' : 'cmd') })));
+      item.addEventListener('click', async () => {
+        state.activeSupplierId = s.id;
+        await api.suppliers.setActive(s.id);
+        renderSidebar();
+        renderMain();
+      });
+      box.append(item);
+    });
+    syncList(list, [{ key: 's:box', el: box }]);
     return;
   }
   if (state.view === 'usage') {
@@ -436,21 +472,29 @@ function renderSidebar() {
     const u = state.usage || {};
     const models = Object.keys(u.byModel || {});
     setCount($('#sidebar-count'), models.length);
-    const own = state.suppliers
-      .slice(0, 12)
-      .map((sup) => ({ sup, models: (sup.models || []).filter((m) => m.name) }))
-      .filter((x) => x.models.length);
-    syncList(list, own.map(({ sup, models }) => {
-      const key = 'u:' + sup.id;
-      return {
-        key,
-        el: h('button', { class: 'item', title: sup.name, dataset: { flipKey: key } },
-          h('span', { class: 'dot running' }),
-          h('span', { class: 'body-txt' },
-            h('span', { class: 't1' }, sup.name),
-            h('span', { class: 't2' }, models.map((m) => m.name).join(' · ')))),
-      };
-    }));
+    // 按模型列（用量页的视角），而不是供应商
+    const rows = Object.entries(u.byModel || {})
+      .sort((a, b) => (b[1].input + b[1].output + b[1].cacheRead) - (a[1].input + a[1].output + a[1].cacheRead));
+    if (!rows.length) {
+      list.append(h('div', { class: 'empty-hint' }, '还没统计到用量 —— 点「重新扫描」'));
+      return;
+    }
+    const box = h('div', { class: 'ios-group' });
+    rows.forEach(([model, u2], idx) => {
+      const total = (u2.input || 0) + (u2.output || 0) + (u2.cacheRead || 0);
+      const color = modelColors()[model] || 'var(--fg-3)';
+      const item = h('button', { class: 'item' + (idx > 0 ? ' sep-top' : ''), title: model, dataset: { flipKey: 'u:' + model } },
+        h('span', { class: 'body-txt' },
+          h('span', { class: 't1' },
+            h('span', { class: 't1-name' }, model)),
+          h('span', { class: 't2 is-path' },
+            h('span', { class: 't2-main' }, fmtNum(total) + ' tokens'),
+            h('span', { class: 't2-dot', style: { background: softColor(color, .85) } }))),
+        h('span', { class: 'tool-dot cmd' }));
+      item.addEventListener('click', () => { state.view = 'suppliers'; renderSidebar(); renderHead(); renderMain(); });
+      box.append(item);
+    });
+    syncList(list, [{ key: 'u:box', el: box }]);
     return;
   }
   title.textContent = state.view === 'timeline' ? '时间线' : '关于';
