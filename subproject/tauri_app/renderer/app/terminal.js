@@ -79,6 +79,9 @@ export class TerminalManager {
     this._settleUntil = 0;
     this._pastingUntil = 0;      // 正在粘贴时不要动焦点
     this._refocusAt = {};        // 每个会话上次重聚焦的时间（冷却用）
+    this.fontSize = 13;          // 终端字号（设置里的 terminalFontSize，Ctrl+滚轮/± 可调）
+    this._wq = new Map();        // 待写入终端的输出队列（按会话合并，rAF 批量写）
+    this._wqRaf = 0;
     this._makeRuler();
   }
 
@@ -97,7 +100,7 @@ export class TerminalManager {
     const term = new window.Terminal({
       theme: XTERM_THEME,
       fontFamily: '"Cascadia Code", "Sarasa Mono SC", Consolas, "Microsoft YaHei Mono", monospace',
-      fontSize: 13,
+      fontSize: this.fontSize,
       lineHeight: 1.25,
       allowProposedApi: true,
     });
@@ -105,6 +108,20 @@ export class TerminalManager {
     term.loadAddon(fit);
     term.open(host);
     this.ruler = { term, fit, host };
+  }
+
+  /**
+   * 设置终端字号（px）：尺子终端 + 所有已建好的会话终端一起改。
+   * 返回实际生效的字号（限制在 9–28 之间）。
+   */
+  setFontSize(px) {
+    const n = Math.min(28, Math.max(9, Math.round(Number(px) || 13)));
+    this.fontSize = n;
+    try { this.ruler.term.options.fontSize = n; } catch { /* ignore */ }
+    for (const e of this.terms.values()) {
+      try { e.term.options.fontSize = n; } catch { /* ignore */ }
+    }
+    return n;
   }
 
   /** 终端区域当前能放下的列数 / 行数 */
@@ -136,7 +153,7 @@ export class TerminalManager {
     const term = new window.Terminal({
       theme: XTERM_THEME,
       fontFamily: '"Cascadia Code", "Sarasa Mono SC", Consolas, "Microsoft YaHei Mono", monospace',
-      fontSize: 13,
+      fontSize: this.fontSize,
       lineHeight: 1.25,
       cursorBlink: true,
       cursorStyle: 'bar',
@@ -222,6 +239,13 @@ export class TerminalManager {
       if (term.hasSelection()) await copySelection();
       else await pasteInto();
     });
+
+    // Ctrl + 滚轮：缩放终端字号（和 Windows Terminal / VS Code 一致）
+    host.addEventListener('wheel', (e) => {
+      if (!e.ctrlKey || !this.handlers.onZoom) return;
+      e.preventDefault();
+      this.handlers.onZoom(e.deltaY < 0 ? 1 : -1);
+    }, { passive: false });
 
     // 输入法状态（组字中 / 已提交）——用于状态栏提示
     const ta = host.querySelector('textarea');
@@ -422,15 +446,54 @@ export class TerminalManager {
     this._focusTimer = setTimeout(() => this.maybeRefocus(id), 1200);
   }
 
+  /**
+   * 终端输出了。
+   *
+   * 按会话攒到当前帧结束再一次性 term.write —— 后端已经把 16ms 内的输出聚合成
+   * 一条事件，这里再合并同一帧里的多条事件，xterm 的解析/渲染压力更小。
+   */
   write(id, data) {
-    const e = this.terms.get(id);
-    if (!e) {
-      // 终端还没建好（会话刚起、还没被选中）：先缓存，建好时补写
-      const buf = (this.pending.get(id) || '') + data;
-      this.pending.set(id, buf.length > 512 * 1024 ? buf.slice(-256 * 1024) : buf);
-      return;
+    if (!data) return;
+    this._wq.set(id, (this._wq.get(id) || '') + data);
+    if (!this._wqRaf) {
+      this._wqRaf = requestAnimationFrame(() => {
+        this._wqRaf = 0;
+        this._flushWrites();
+      });
     }
-    e.term.write(data);
+  }
+
+  _flushWrites() {
+    const q = this._wq;
+    this._wq = new Map();
+    for (const [id, text] of q) {
+      const e = this.terms.get(id);
+      if (!e) {
+        // 终端还没建好（会话刚起、还没被选中）：先缓存，建好时补写
+        const buf = (this.pending.get(id) || '') + text;
+        this.pending.set(id, buf.length > 512 * 1024 ? buf.slice(-256 * 1024) : buf);
+        continue;
+      }
+      e.term.write(text);
+    }
+  }
+
+  /** 把某个会话终端缓冲区里的全部文字拿出来（导出 / 复制全部输出用） */
+  bufferText(id) {
+    const e = this.terms.get(id);
+    if (!e) return '';
+    try {
+      const buf = e.term.buffer.active;
+      const lines = [];
+      for (let i = 0; i < buf.length; i++) {
+        const line = buf.getLine(i);
+        lines.push(line ? line.translateToString(true) : '');
+      }
+      while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
+      return lines.join('\n');
+    } catch {
+      return '';
+    }
   }
 
   /** 预载历史输出（重启应用后恢复上次的终端内容用） */
@@ -560,6 +623,7 @@ export class TerminalManager {
     e.host.remove();
     this.terms.delete(id);
     this.pending.delete(id);
+    this._wq.delete(id);
     if (this.searches) delete this.searches[id];
   }
 }

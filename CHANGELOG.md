@@ -4,6 +4,44 @@
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.4.0] - 2026-12-28
+
+### 新增
+
+- **终端字号可调**：`Ctrl` + 滚轮 / `Ctrl` + `=`/`-`/`0`，或设置里的 `terminalFontSize`
+  （以前设置项在，前端却硬编码 13px）。
+- **窗口状态记忆**：记住位置 / 大小 / 最大化，下次启动原样恢复。
+- **记住上次的视图 / 页签 / 选中会话**。
+- **关闭确认**：有会话正在运行时关窗会先弹确认，避免误点一下杀掉全部 CLI 会话。
+- **空闲提醒**：手机联动里的 `notifyIdle / idleMinutes` 真正生效（会话静默 N 分钟推一次，有新输出重新计时）。
+- **复制 / 导出终端输出**：会话右键菜单、会话「更多」菜单和命令面板都能用。
+- **拖文件 / 目录进终端** → 插入完整路径（带空格的自动加引号）。
+- **供应商「测试连接」**：用当前 Token + Base URL 请求 `/v1/models`，Key 填错当场提示。
+- **手机控制台访问令牌**：首次启动自动生成 `mobile.authToken`，`/api/*` 必须带
+  `Authorization: Bearer` 或 `?token=`；去掉 `CorsLayer::permissive()`；hook 的 curl 也带令牌；
+  通知里的控制台链接自动附 `?token=`。设置里可查看 / 修改令牌。
+- 全局快捷键改走捕获阶段（修复终端聚焦时 `Ctrl+N` 同时给 CLI 发 `^N`），新增
+  `Ctrl+1..6` 切视图、`Ctrl+Tab` 切会话；命令面板标注快捷键。
+- 给 WebView 加了本地 CSP（`tauri.conf.json`）。
+
+### 变更 / 性能
+
+- **PTY 输出聚合**：每 16ms 合并发一条 `session:event`（以前每 8KB 一块就 emit），
+  前端再按 `requestAnimationFrame` 批量 `term.write`；`s.output` 上限 256KB / 落盘 64KB。
+- **`sessions.json` 静置落盘**：输出停 2 秒才写盘（以前只要在输出就每 2 秒整份重写）。
+- **`sessions_history` 改 async + 线程池**（整份 transcript 解析不再卡主线程）；
+  **`usage_scan` 放阻塞线程池**。
+- **`chatCache` 不再每次切会话就清空**：没新输出的会话切来切去不重复读盘；
+  有新输出（`data` 事件）才作废对应缓存。
+- **未读标记不再只在「会话」视图生效**：在看用量 / 供应商页时后台会话出输出也会记未读。
+- 启动 `init()` 并行拉数据；开屏动画只在首次启动完整播放（之后 260ms 闪现）。
+- `notifyIdle / idleMinutes`、`terminalFontSize` 两个「死设置」均已接通。
+
+### 修复
+
+- 手机控制台脚本兼容需要令牌的接口（`apiFetch`，401 时提示重新输入令牌）。
+- 手机接口不再下发 `Access-Control-Allow-Origin`，防本机任意网页调用。
+
 ## [0.2.0] - 2026-12-19
 
 **主实现换成 Tauri 2 + Rust**（原 Electron / JavaScript 主进程的实现保留在 `electron` 分支）。

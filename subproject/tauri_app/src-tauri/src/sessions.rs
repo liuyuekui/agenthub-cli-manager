@@ -14,12 +14,13 @@ use serde_json::{json, Value};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::thread;
 use std::time::Duration;
 
-const MAX_OUTPUT: usize = 64 * 1024;
-const SAVED_OUTPUT: usize = 16 * 1024;
+const MAX_OUTPUT: usize = 256 * 1024;
+const SAVED_OUTPUT: usize = 64 * 1024;
 
 pub type EventSink = Arc<dyn Fn(Value) + Send + Sync>;
 
@@ -59,6 +60,8 @@ pub struct Session {
     pub was_running: bool,
     /// 用户自定义的名字（优先于目录 basename 显示）
     pub custom_name: String,
+    /// 这一轮空闲提醒是不是已经推过了（有新输出时清零）
+    pub idle_notified: bool,
     pub proc: Option<ProcHandle>,
 }
 
@@ -70,6 +73,10 @@ pub struct SessionManager {
     self_ref: Weak<Mutex<SessionManager>>,
     /// 会话输出变了（还没落盘）
     dirty: bool,
+    /// 最近一次输出变化的时间（据此等输出静置后再落盘）
+    last_dirty_at: i64,
+    /// 最近一次落盘的时间（输出一直不停时也定期兜底存一次，免得崩溃丢太多）
+    last_save_at: i64,
 }
 
 fn fs_exists(p: &str) -> bool {
@@ -168,6 +175,17 @@ fn mobile_port(store: &Store) -> u16 {
     }
 }
 
+/// 手机联动服务的访问令牌（hook 的 curl 请求要带上它）
+fn mobile_auth_token(store: &Store) -> String {
+    let settings = store.get_settings();
+    settings
+        .get("mobile")
+        .and_then(|m| m.get("authToken"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string()
+}
+
 impl SessionManager {
     pub fn new(store: Arc<Store>, sink: EventSink, save_file: Option<PathBuf>) -> Self {
         let mut mgr = SessionManager {
@@ -177,6 +195,8 @@ impl SessionManager {
             sessions: Vec::new(),
             self_ref: Weak::new(),
             dirty: false,
+            last_dirty_at: 0,
+            last_save_at: 0,
         };
         mgr.load_saved();
         mgr
@@ -186,11 +206,15 @@ impl SessionManager {
         self.self_ref = weak.clone();
         // 会话输出是边跑边长的，不定时落盘的话，重开 App 之后终端里是空的
         // （只有「对话」页签还能从 CLI 自己的 transcript 里读到之前聊了什么）。
-        // Electron 版是每次输出后 800ms 防抖存一次，这里用 2 秒的轮询，
-        // 不然每次输出都写一次磁盘太频繁。
+        //
+        // 落盘时机：输出变化后等它静置 2 秒再整份写 sessions.json。
+        // 以前是「只要脏就每 2 秒重写一次」—— 会话一直输出时等于不停地序列化+写盘；
+        // 静置 2 秒再写，写盘次数少得多。输出一直不停（没机会静置）时每 15 秒兜底存一次，
+        // 这样即使进程被强杀，也不会丢太多输出。
+        let weak_save = weak.clone();
         thread::spawn(move || loop {
-            thread::sleep(Duration::from_secs(2));
-            let Some(arc) = weak.upgrade() else { break; };
+            thread::sleep(Duration::from_secs(1));
+            let Some(arc) = weak_save.upgrade() else { break; };
             let mut m = match arc.lock() {
                 Ok(g) => g,
                 Err(_) => break,
@@ -198,8 +222,58 @@ impl SessionManager {
             if !m.dirty {
                 continue;
             }
+            let now = now_ms();
+            let quiet = now - m.last_dirty_at >= 2000;
+            let overdue = now - m.last_save_at >= 15000;
+            if !quiet && !overdue {
+                continue;
+            }
             m.dirty = false;
             m.save_now();
+        });
+
+        // 空闲提醒：会话静默超过 idleMinutes 分钟且开了 notifyIdle 时，发一条 idle 事件
+        // （真正推不推由 main.rs 的 sink 按「是否开启推送 + 这个会话有没有开铃铛」决定）。
+        // 每轮空闲只提醒一次，有新输出（idle_notified 清零）后重新计时。
+        let weak_idle = weak;
+        thread::spawn(move || loop {
+            thread::sleep(Duration::from_secs(15));
+            let Some(arc) = weak_idle.upgrade() else { break; };
+            let (events, sink) = {
+                let mut m = match arc.lock() {
+                    Ok(g) => g,
+                    Err(_) => break,
+                };
+                let st = m.store.get_settings();
+                let mob = st.get("mobile").cloned().unwrap_or_else(|| json!({}));
+                let on = mob.get("notifyIdle").map(truthy).unwrap_or(false);
+                let mins = mob.get("idleMinutes").and_then(|v| v.as_f64()).unwrap_or(10.0);
+                let sink = m.sink.clone();
+                if !on || mins <= 0.0 {
+                    (Vec::new(), sink)
+                } else {
+                    let now = now_ms();
+                    let threshold = (mins * 60_000.0) as i64;
+                    let mut events: Vec<Value> = Vec::new();
+                    for s in m.sessions.iter_mut() {
+                        if s.status != "running" || s.idle_notified || s.last_activity_at <= 0 {
+                            continue;
+                        }
+                        if now - s.last_activity_at >= threshold {
+                            s.idle_notified = true;
+                            events.push(json!({
+                                "type": "idle", "id": s.id, "name": s.name,
+                                "model": s.model, "tool": s.tool,
+                                "minutes": mins.round() as i64
+                            }));
+                        }
+                    }
+                    (events, sink)
+                }
+            };
+            for evt in events {
+                sink(evt);
+            }
         });
     }
 
@@ -238,6 +312,7 @@ impl SessionManager {
                 status: "exited".to_string(),
                 was_running: x.get("wasRunning").map(truthy).unwrap_or(false),
                 custom_name: jstr(x, "customName"),
+                idle_notified: false,
                 pid: None,
                 started_at: x.get("startedAt").and_then(|v| v.as_i64()).unwrap_or(0),
                 last_activity_at: x.get("lastActivityAt").and_then(|v| v.as_i64()).unwrap_or(0),
@@ -257,7 +332,8 @@ impl SessionManager {
         }
     }
 
-    pub fn save_now(&self) {
+    pub fn save_now(&mut self) {
+        self.last_save_at = now_ms();
         let Some(file) = &self.save_file else { return };
         let mut list: Vec<Value> = Vec::new();
         for s in &self.sessions {
@@ -413,6 +489,7 @@ impl SessionManager {
             status: "running".to_string(),
             was_running: true,
             custom_name: String::new(),
+            idle_notified: false,
             pid: None,
             started_at: now,
             last_activity_at: now,
@@ -461,7 +538,8 @@ impl SessionManager {
         let provider_env = env_from_provider(&supplier, &model);
         let settings_path = if tool == "claude" {
             let port = mobile_port(&self.store);
-            let hooks = build_hooks(port);
+            let token = mobile_auth_token(&self.store);
+            let hooks = build_hooks(port, &token);
             write_env_settings(&provider_env, hooks)
         } else {
             String::new()
@@ -538,10 +616,12 @@ impl SessionManager {
         };
         let session_id = self.sessions[idx].id.clone();
 
-        // ---- 输出读取线程 ----
+        // ---- 输出读取线程：解码后先放进待发送缓冲（由聚合线程批量发）----
+        let pending_buf: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
+        let reader_done = Arc::new(AtomicBool::new(false));
         {
-            let weak = self.self_ref.clone();
-            let sid = session_id.clone();
+            let pending = pending_buf.clone();
+            let done = reader_done.clone();
             thread::spawn(move || {
                 let mut reader = reader;
                 let mut dec = Utf8Buf::new();
@@ -554,33 +634,65 @@ impl SessionManager {
                             if data.is_empty() {
                                 continue;
                             }
-                            let Some(arc) = weak.upgrade() else { break };
-                            let (sink, evt) = {
-                                let mut m = lock_safe(&arc);
-                                let (sink, evt) = {
-                                    let Some(s) = m
-                                        .sessions
-                                        .iter_mut()
-                                        .find(|s| s.id == sid && s.gen == gen)
-                                    else {
-                                        break;
-                                    };
-                                    s.last_activity_at = now_ms();
-                                    s.output = append_output(&s.output, &data);
-                                    (
-                                        m.sink.clone(),
-                                        json!({ "type": "data", "id": sid, "data": data }),
-                                    )
-                                };
-                                // 输出变了：标个脏，后台线程会定时落盘
-                                m.dirty = true;
-                                (sink, evt)
-                            };
-                            sink(evt);
+                            if let Ok(mut p) = pending.lock() {
+                                p.push_str(&data);
+                            }
                         }
                         Err(_) => break,
                     }
                 }
+                done.store(true, Ordering::SeqCst);
+            });
+        }
+
+        // ---- 输出聚合线程：每 16ms 把这一批输出合并成一条 session:event 发给前端 ----
+        // 逐 8KB 块 emit 时，像 `cat` 大文件 / 长篇回复会瞬间产生成百上千次 IPC，
+        // WebView 每条事件都要 JSON 编解码 + xterm.write 一次，明显掉帧。
+        {
+            let weak = self.self_ref.clone();
+            let sid = session_id.clone();
+            let pending = pending_buf.clone();
+            let done = reader_done.clone();
+            thread::spawn(move || loop {
+                thread::sleep(Duration::from_millis(16));
+                let data = match pending.lock() {
+                    Ok(mut p) => {
+                        if p.is_empty() {
+                            String::new()
+                        } else {
+                            std::mem::take(&mut *p)
+                        }
+                    }
+                    Err(_) => String::new(),
+                };
+                if data.is_empty() {
+                    if done.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    continue;
+                }
+                let Some(arc) = weak.upgrade() else { break };
+                let (sink, evt) = {
+                    let mut m = lock_safe(&arc);
+                    let now = now_ms();
+                    let Some(s) = m
+                        .sessions
+                        .iter_mut()
+                        .find(|s| s.id == sid && s.gen == gen)
+                    else {
+                        break;
+                    };
+                    s.last_activity_at = now;
+                    // 有新输出 → 空闲提醒重新计时
+                    s.idle_notified = false;
+                    s.output = append_output(&s.output, &data);
+                    let sink = m.sink.clone();
+                    // 输出变了：标个脏，后台线程会（等输出静置后）落盘
+                    m.dirty = true;
+                    m.last_dirty_at = now;
+                    (sink, json!({ "type": "data", "id": sid, "data": data }))
+                };
+                sink(evt);
             });
         }
 
@@ -633,6 +745,9 @@ impl SessionManager {
                     }
                     let view = m.public_view(&m.sessions[pos]);
                     let sink = m.sink.clone();
+                    // 状态变了：标脏，等 2 秒静置后落盘（退出时还会再存一次）
+                    m.dirty = true;
+                    m.last_dirty_at = now_ms();
                     (
                         sink,
                         vec![
@@ -975,6 +1090,14 @@ impl SessionManager {
             Some(s) => self.resumable(s),
             None => false,
         }
+    }
+
+    /// 正在运行的会话数（关闭窗口前确认用）
+    pub fn running_count(&self) -> usize {
+        self.sessions
+            .iter()
+            .filter(|s| s.status == "running" && !s.removed)
+            .count()
     }
 
     pub fn kill_all(&mut self) {

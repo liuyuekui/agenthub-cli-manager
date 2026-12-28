@@ -10,6 +10,7 @@ const CDP_PORT = Number(process.env.CDP_PORT || 9333);
 const API_PORT = Number(process.env.API_PORT || 8788);
 const TEST_DIR = process.env.TEST_DIR || process.cwd();
 const BASE = `http://127.0.0.1:${API_PORT}`;
+const API_TOKEN = process.env.API_TOKEN || '';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 const results = [];
@@ -20,7 +21,11 @@ function check(name, cond, detail = '') {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function httpJson(p, opts) {
-  const res = await fetch(BASE + p, opts);
+  const o = Object.assign({}, opts || {});
+  const headers = Object.assign({}, o.headers || {});
+  if (API_TOKEN) headers['Authorization'] = 'Bearer ' + API_TOKEN;
+  o.headers = headers;
+  const res = await fetch(BASE + p, o);
   return res.json();
 }
 
@@ -49,6 +54,30 @@ try {
     `${panelText.length} bytes`);
 } catch (e) {
   check('手机控制台页面 GET /', false, e.message);
+}
+// 访问令牌鉴权：/api/* 不带令牌（或令牌错）→ 401；页面本身不拦
+try {
+  const noTok = await fetch(BASE + '/api/sessions');
+  const badTok = await fetch(BASE + '/api/sessions', { headers: { Authorization: 'Bearer wrong-token' } });
+  const badQuery = await fetch(BASE + '/api/events?token=wrong-token');
+  const okTok = await fetch(BASE + '/api/sessions', { headers: { Authorization: 'Bearer ' + API_TOKEN } });
+  check('手机接口鉴权：无令牌 → 401', noTok.status === 401, 'status=' + noTok.status);
+  check('手机接口鉴权：错令牌 → 401', badTok.status === 401 && badQuery.status === 401,
+    `hdr=${badTok.status} query=${badQuery.status}`);
+  check('手机接口鉴权：正确令牌 → 200', okTok.status === 200, 'status=' + okTok.status);
+} catch (e) {
+  check('手机接口鉴权', false, e.message);
+}
+// 无跨域放行：不再下发 Access-Control-Allow-Origin（防本机网页越权调接口）
+try {
+  const pre = await fetch(BASE + '/api/sessions', {
+    method: 'OPTIONS',
+    headers: { Origin: 'http://evil.example', 'Access-Control-Request-Method': 'POST' },
+  });
+  const acao = pre.headers.get('access-control-allow-origin');
+  check('手机接口不再放行任意跨域（无 CORS 头）', !acao, 'acao=' + acao);
+} catch (e) {
+  check('手机接口不再放行任意跨域（无 CORS 头）', false, e.message);
 }
 
 // 2. CDP 连接 WebView2（零依赖：直接用内置 WebSocket 说 DevTools 协议）
@@ -157,6 +186,29 @@ try {
       JSON.stringify(motion));
     check('xterm unicode11 + search addon 已加载', motion.unicode11 && motion.searchAddon,
       `unicode11=${motion.unicode11} search=${motion.searchAddon}`);
+
+    // 4.1b 终端字号可调（Ctrl+滚轮 / Ctrl± / 设置里的 terminalFontSize）
+    const fsTest = await ev(`(() => {
+      const t = window.__agenthub.terms;
+      const before = t.fontSize;
+      const n = t.setFontSize(16);
+      const applied = t.ruler.term.options.fontSize;
+      t.setFontSize(before);
+      return { before, n, applied, restored: t.fontSize };
+    })()`);
+    check('终端字号可调（setFontSize 同步到 xterm / 尺子终端）',
+      fsTest.n === 16 && fsTest.applied === 16 && fsTest.restored === fsTest.before, JSON.stringify(fsTest));
+    // 拖拽路径插入 & 复制/导出输出的辅助函数已就位
+    const helpers = await ev(`({
+      drop: typeof window.__agenthub_drop === 'function',
+      bufferText: typeof window.__agenthub.terms.bufferText === 'function',
+      exportApi: typeof window.api.sessions.export === 'function',
+      appExit: typeof window.api.app.exit === 'function',
+      supplierTest: typeof window.api.suppliers.test === 'function',
+    })`);
+    check('新接口已暴露（drop / bufferText / export / app.exit / supplier.test）',
+      helpers.drop && helpers.bufferText && helpers.exportApi && helpers.appExit && helpers.supplierTest,
+      JSON.stringify(helpers));
 
     // 4.2 崩溃可诊断：panic hook + 锁中毒防护
     const crash = await ev(`(() => {
@@ -299,7 +351,7 @@ try {
         try {
           const res = await fetch(BASE + '/api/hook', {
             method: 'POST',
-            headers: { 'content-type': 'text/plain' },   // 故意用错类型
+            headers: { 'content-type': 'text/plain', Authorization: 'Bearer ' + API_TOKEN },   // 故意用错类型
             body: JSON.stringify({ hook_event_name: 'Stop', session_id: sv.cliSessionId }),
             signal: ctrl.signal,
           });
@@ -320,7 +372,7 @@ try {
         const ctrl = new AbortController();
         const timer = setTimeout(() => ctrl.abort(), 3000);
         try {
-          const res = await fetch(BASE + '/api/events', { signal: ctrl.signal });
+          const res = await fetch(BASE + '/api/events?token=' + encodeURIComponent(API_TOKEN), { signal: ctrl.signal });
           const reader = res.body.getReader();
           let text = '';
           const kick = httpJson('/api/command', {
@@ -349,6 +401,12 @@ try {
       check('suppliers.list（沿用已有 agenthub.json）', Array.isArray(sup) && sup.length >= 1, 'count=' + (sup && sup.length));
       const settings = await ev('window.api.settings.get()');
       check('settings.get', !!(settings && typeof settings === 'object' && settings.mobile), 'activeSupplierId=' + settings?.activeSupplierId);
+      check('手机访问令牌已生效（settings.mobile.authToken）', settings?.mobile?.authToken === API_TOKEN,
+        'token=' + String(settings?.mobile?.authToken || '').slice(0, 10) + '…');
+      // 供应商连接测试：连一个没人监听的本地端口 → 快速返回 ok:false（不阻塞）
+      const supTest = await ev(`window.api.suppliers.test({ token: 'x', baseUrl: 'http://127.0.0.1:1' })`);
+      check('suppliers.test 连接测试返回结果', !!(supTest && supTest.ok === false && typeof supTest.message === 'string'),
+        JSON.stringify(supTest).slice(0, 140));
       const quotaRes = await ev("window.api.quota.fetch('minimax')");
       check('quota.fetch（HTTPS / TLS / reqwest 正常）', !!(quotaRes && (quotaRes.ok === true || quotaRes.error)),
         JSON.stringify({ ok: quotaRes?.ok, groups: quotaRes?.groups?.length, error: quotaRes?.error }).slice(0, 160));

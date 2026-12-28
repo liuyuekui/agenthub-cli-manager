@@ -38,6 +38,12 @@
       console.warn('[agenthub] 手机联动服务未启动:', p.reason);
       if (window.__agenthub_notify) window.__agenthub_notify('remote:disabled', p);
     }).catch(() => {});
+    // 拖文件/目录进窗口（Tauri 原生拖放事件，payload.paths 是完整路径）
+    T.event.listen('tauri://drag-drop', (e) => {
+      if (window.__agenthub_drop) {
+        try { window.__agenthub_drop(e.payload || {}); } catch (err) { console.error('[tauri-api] drop error', err); }
+      }
+    }).catch(() => {});
   }
 
   window.api = {
@@ -58,6 +64,7 @@
       rename: (id, name) => invoke('sessions_rename', { id, name }),
       setModel: (id, payload) => invoke('sessions_set_model', Object.assign({ id }, payload || {})),
       history: (payload) => invoke('sessions_history', payload || {}),
+      export: (payload) => invoke('sessions_export', payload || {}),
       openExternal: (session) => invoke('sessions_open_external', session),
       openConsole: (url) => invoke('sessions_open_console', url),
       onEvent: (cb) => listen('session:event', cb),
@@ -89,6 +96,12 @@
       setActive: (id) => invoke('suppliers_set_active', id),
       upsert: (s) => invoke('suppliers_upsert', s),
       remove: (id) => invoke('suppliers_remove', id),
+      test: (payload) => invoke('supplier_test', payload || {}),
+    },
+
+    app: {
+      onCloseRequested: (cb) => listen('close:requested', cb),
+      exit: () => invoke('app_exit', null),
     },
 
     clipboard: {

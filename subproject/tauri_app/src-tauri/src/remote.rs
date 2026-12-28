@@ -103,12 +103,21 @@ impl RemoteCtx {
     pub fn console_url(&self) -> String {
         let cfg = self.mobile_cfg();
         let public_url = jstr(&cfg, "publicUrl");
-        if !public_url.is_empty() {
-            return public_url;
+        let mut url = if !public_url.is_empty() {
+            public_url
+        } else {
+            let host = jstr_or(&cfg, "host", "127.0.0.1");
+            let port = cfg.get("port").and_then(|v| v.as_f64()).unwrap_or(8777.0) as i64;
+            format!("http://{}:{}/", host, port)
+        };
+        // 带上访问令牌：手机点通知里的链接直接就能用控制台，不用再输一次
+        let token = jstr(&cfg, "authToken");
+        if !token.is_empty() && !url.contains("token=") {
+            url.push_str(if url.contains('?') { "&" } else { "?" });
+            url.push_str("token=");
+            url.push_str(&token);
         }
-        let host = jstr_or(&cfg, "host", "127.0.0.1");
-        let port = cfg.get("port").and_then(|v| v.as_f64()).unwrap_or(8777.0) as i64;
-        format!("http://{}:{}/", host, port)
+        url
     }
 
     /// 推送到手机（自动带上控制台地址）
@@ -535,6 +544,89 @@ async fn add_json_charset(
     axum::response::Response::from_parts(parts, body)
 }
 
+/// 手机联动服务的访问令牌（settings.mobile.authToken）。
+/// 空 = 不校验（兼容旧配置 / 单测）；正常首次启动时 main.rs 会自动生成一个。
+fn expected_token(store: &Store) -> String {
+    let settings = store.get_settings();
+    settings
+        .get("mobile")
+        .and_then(|m| m.get("authToken"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string()
+}
+
+/// 极简 percent-decode（`?token=` 用；令牌本身是 base36，一般用不上）
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            let hex = std::str::from_utf8(&b[i + 1..i + 3]).ok();
+            if let Some(v) = hex.and_then(|h| u8::from_str_radix(h, 16).ok()) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
+/// 给 `/api/*` 加访问令牌校验（防本机任意网页越权往终端注入命令）。
+///
+/// 令牌可以放在 `Authorization: Bearer <token>` 头里，也可以放在 `?token=<token>`
+/// 查询参数里（EventSource 不能自定义请求头，只能用查询参数）。
+/// 首页 `/` 不校验：控制台页面本身不含敏感数据，页面里的 JS 会带令牌调接口。
+async fn require_auth(
+    State(ctx): State<Arc<RemoteCtx>>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let path = req.uri().path().to_string();
+    if path.starts_with("/api/") {
+        let need = expected_token(&ctx.store);
+        if !need.is_empty() {
+            let hdr = req
+                .headers()
+                .get(axum::http::header::AUTHORIZATION)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.strip_prefix("Bearer "))
+                .unwrap_or("")
+                .to_string();
+            let qry = req
+                .uri()
+                .query()
+                .and_then(|q| {
+                    q.split('&').find_map(|kv| {
+                        let mut it = kv.splitn(2, '=');
+                        match (it.next(), it.next()) {
+                            (Some("token"), Some(v)) => Some(percent_decode(v)),
+                            _ => None,
+                        }
+                    })
+                })
+                .unwrap_or_default();
+            let got = if !hdr.is_empty() { hdr } else { qry };
+            if got != need {
+                return (
+                    StatusCode::UNAUTHORIZED,
+                    Json(json!({
+                        "ok": false,
+                        "authRequired": true,
+                        "error": "未授权：缺少或错误的访问令牌（token）"
+                    })),
+                )
+                    .into_response();
+            }
+        }
+    }
+    next.run(req).await
+}
+
 async fn panel() -> Html<&'static str> {
     Html(include_str!("panel.html"))
 }
@@ -739,7 +831,9 @@ pub fn start_server(
         .route("/api/hook", post(api_hook))
         .route("/api/events", get(api_events))
         .fallback(fallback)
-        .layer(tower_http::cors::CorsLayer::permissive())
+        // 访问令牌校验（/api/* 需要 Authorization: Bearer 或 ?token=）。
+        // 不再开 CORS：控制台页面与接口同源，不需要跨域；开了反而让任意本机网页能调接口。
+        .layer(axum::middleware::from_fn_with_state(ctx.clone(), require_auth))
         // 统一给 JSON 响应补 charset=utf-8：
         // axum 的 Json 只写 application/json（无 charset），
         // 部分客户端（Windows PowerShell 等）会按 ISO-8859-1 解码 → 中文乱码。

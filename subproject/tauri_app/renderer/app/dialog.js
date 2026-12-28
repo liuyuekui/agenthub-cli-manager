@@ -319,6 +319,7 @@ export async function showSettings({ settings = {}, providers = [], api }) {
     publicUrl: mob.publicUrl || '',
     port: mob.port || 8777,
     host: mob.host || '127.0.0.1',
+    authToken: mob.authToken || '',
     notifyExit: mob.notifyExit !== false,
     notifyIdle: !!mob.notifyIdle,
     idleMinutes: mob.idleMinutes || 10,
@@ -348,12 +349,18 @@ export async function showSettings({ settings = {}, providers = [], api }) {
   const svcChk = h('input', { type: 'checkbox', checked: mState.service });
   svcChk.addEventListener('change', () => { mState.service = svcChk.checked; });
 
+  // 本机控制台地址：带上访问令牌，打开就能直接用（/api/* 没令牌会 401）
+  const localConsoleHref = () => {
+    const t = String(mState.authToken || '').trim();
+    return 'http://127.0.0.1:' + mState.port + '/' + (t ? '?token=' + encodeURIComponent(t) : '');
+  };
+
   const mobileBlock = h('div', { class: 'mobile-block' },
     h('div', { class: 'mb-row' },
       h('label', { class: 'check' }, mChk, h('span', {}, '开启推送（默认关）')),
       h('button', {
         class: 'btn',
-        onclick: () => window.open('http://127.0.0.1:' + mState.port + '/', '_blank'),
+        onclick: () => window.open(localConsoleHref(), '_blank'),
       }, '打开手机控制台')),
     field('本机控制台服务', h('label', { class: 'check' }, svcChk, h('span', {}, '在本机开 HTTP 服务，手机浏览器就能打开控制台')),
       '和推送无关，关掉推送也能用控制台'),
@@ -371,8 +378,11 @@ export async function showSettings({ settings = {}, providers = [], api }) {
     field('本机服务端口 / 监听地址',
       h('div', { class: 'row' }, mMk('port', 'number'), mMk('host', 'text')),
       '监听 0.0.0.0 就能被局域网访问；外网建议用 Tailscale 或 Cloudflare Tunnel'),
+    field('控制台访问令牌（自动生成，可改）', mMk('authToken', 'text'),
+      '手机控制台和 /api/* 接口靠它鉴权（<code>?token=</code> 或 <code>Authorization: Bearer</code>）；留空保存后会自动重新生成'),
     field('手机访问地址（写进通知，点一下直接打开控制台）',
-      mMk('publicUrl', 'text', 'http://192.168.x.x:8777/ 或 https://xxx.trycloudflare.com/')),
+      mMk('publicUrl', 'text', 'http://192.168.x.x:8777/ 或 https://xxx.trycloudflare.com/'),
+      '通知里会自动带上访问令牌（?token=…）'),
     h('div', { class: 'mb-row' },
       h('button', {
         class: 'btn',
@@ -388,7 +398,7 @@ export async function showSettings({ settings = {}, providers = [], api }) {
       }, '测试推送'),
       h('button', {
         class: 'btn',
-        onclick: () => window.open('http://127.0.0.1:' + mState.port + '/', '_blank'),
+        onclick: () => window.open(localConsoleHref(), '_blank'),
       }, '在电脑上打开控制台')));
 
   const form = h('div', { style: { display: 'grid', gap: '14px' } },
@@ -517,10 +527,31 @@ export async function showSupplierDialog({ supplier }) {
   const enabledChk = h('input', { type: 'checkbox', checked: state.enabled });
   enabledChk.addEventListener('change', () => { state.enabled = enabledChk.checked; });
 
+  // 「测试连接」：拿当前填的 Token + Base URL 请求一次 /v1/models，提前发现 Key 填错
+  const testBtn = h('button', { type: 'button', class: 'btn' }, '测试连接');
+  testBtn.addEventListener('click', async () => {
+    if (!state.token.trim()) { toast('请先填写 API Token'); return; }
+    const cfgs = linesToConfigs(state.configsText);
+    const pick = cfgs.find((c) => /claude/i.test(c.tool) && c.baseUrl) || cfgs.find((c) => c.baseUrl);
+    const baseUrl = (pick && pick.baseUrl) || '';
+    const old = testBtn.textContent;
+    testBtn.disabled = true;
+    testBtn.textContent = '测试中…';
+    try {
+      const res = await window.api.suppliers.test({ token: state.token.trim(), baseUrl });
+      toast((res && res.message) || (res && res.ok ? '连接成功' : '连接失败'));
+    } catch (err) {
+      toast('测试失败：' + ((err && err.message) || err));
+    } finally {
+      testBtn.disabled = false;
+      testBtn.textContent = old;
+    }
+  });
+
   const form = h('div', { style: { display: 'grid', gap: '12px' } },
     field('名称', mk('name', 'text', 'minimax / 智谱GLM / deepseek …')),
     field('控制台地址', mk('console', 'text', 'https://platform.xxx.com/console')),
-    field('API Token', mk('token', 'password', 'sk-…'),
+    field('API Token', h('div', { class: 'row' }, mk('token', 'password', 'sk-…'), testBtn),
       '注入到 Claude Code 的 <code>ANTHROPIC_AUTH_TOKEN</code>；Codex 用 <code>experimental_bearer_token</code>'),
     field('模型（每行一个：模型名｜启用｜充值｜到账｜plan失效｜#颜色）',
       area('modelsText', 'MiniMax-M3.1-Flash｜true｜0.1｜1｜｜#ec7c79', 4),

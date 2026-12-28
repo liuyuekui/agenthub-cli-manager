@@ -60,6 +60,7 @@ const terms = new TerminalManager($('#term-wrap'), {
     const lines = String(text).split(/\r?\n/).length;
     toast(`已粘贴 ${text.length} 个字符${lines > 1 ? `（${lines} 行）` : ''}`);
   },
+  onZoom: (dir) => zoomTerminal(dir),
 });
 // 自测脚本要能触到内部（命令面板 / 终端搜索）
 window.__agenthub = { terms, state, renderSidebar, openCommandPalette, switchView };
@@ -74,20 +75,57 @@ window.__agenthub_notify = (kind, payload) => {
   }
 };
 
+// 拖文件 / 目录进终端区域 → 把完整路径（带空格的加引号）插入当前会话的输入行
+window.__agenthub_drop = (payload) => {
+  const paths = Array.isArray(payload && payload.paths) ? payload.paths : [];
+  if (!paths.length) return;
+  if (state.view !== 'sessions' || state.tab !== 'terminal' || !state.activeId) {
+    toast('请先切到会话的「终端」页签，再把文件拖进来');
+    return;
+  }
+  // Tauri 的 drop position 是物理像素，换算成 CSS 像素再判断是不是落在终端区域
+  const pos = (payload && payload.position) || {};
+  const scale = window.devicePixelRatio || 1;
+  const rect = $('#term-wrap').getBoundingClientRect();
+  const px = (Number(pos.x) || 0) / scale;
+  const py = (Number(pos.y) || 0) / scale;
+  if (!(px >= rect.left && px <= rect.right && py >= rect.top && py <= rect.bottom)) return;
+  const text = paths.map((p) => (/\s/.test(p) ? `"${p}"` : p)).join(' ');
+  const s = state.sessions.get(state.activeId);
+  if (s && s.status !== 'running') {
+    state.pendingWrites.set(s.id, (state.pendingWrites.get(s.id) || '') + text);
+  } else {
+    api.sessions.write(state.activeId, text);
+  }
+  toast(`已插入 ${paths.length} 个路径`);
+};
+
 /* ------------------------------------------------------------------ */
 /* 启动                                                                */
 /* ------------------------------------------------------------------ */
 
 async function init() {
-  state.settings = await api.settings.get();
-  state.projects = await api.projects.list();
-  state.suppliers = await api.suppliers.list();
+  // 启动要的几份数据互不依赖：并行拉，少等几轮 IPC
+  const [settings, projects, suppliers, templates, pins, info] = await Promise.all([
+    api.settings.get(),
+    api.projects.list(),
+    api.suppliers.list(),
+    api.templates.list(),
+    api.pins.list(),
+    api.info(),
+  ]);
+  state.settings = settings || {};
+  state.projects = projects || [];
+  state.suppliers = suppliers || [];
   state.activeSupplierId = (state.settings && state.settings.activeSupplierId) || (state.suppliers[0] && state.suppliers[0].id) || '';
   state.providers = state.suppliers;
-  state.templates = await api.templates.list();
-  state.pins = await api.pins.list();
-  state.info = await api.info();
+  state.templates = templates || [];
+  state.pins = pins || [];
+  state.info = info || {};
   state.tools = state.info.tools || {};
+
+  // 终端字号：设置里的 terminalFontSize（Ctrl+滚轮 / Ctrl+± 可改，改了会存回去）
+  terms.setFontSize(Number(state.settings.terminalFontSize) || 13);
 
   // 侧栏宽度：先按设置恢复，再装拖拽条
   const savedW = Number(state.settings.sidebarWidth) || 0;
@@ -108,6 +146,14 @@ async function init() {
   api.sessions.onEvent(onSessionEvent);
   api.push.onResult((r) => { if (r && !r.ok) toast(r.msg); });
 
+  // 有会话在跑时点关闭：后端会拦下来，这里确认后再放行
+  api.app.onCloseRequested((p) => {
+    const n = (p && p.running) || 0;
+    if (window.confirm(`还有 ${n} 个会话正在运行。\n\n退出后它们会被结束（下次打开 AgentHub 会自动恢复对话）。\n确定退出吗？`)) {
+      api.app.exit();
+    }
+  });
+
   // 上次运行留下的会话（含历史输出和对话记录）——启动时加载一次
   const existing = await api.sessions.list();
   for (const s of existing) {
@@ -115,7 +161,18 @@ async function init() {
     state.sessions.set(s.id, s);
   }
 
+  // 恢复上次的视图 / 页签 / 选中会话（设置里的 ui 字段）
+  const ui = (state.settings && state.settings.ui) || {};
+  const VIEWS = ['sessions', 'projects', 'timeline', 'suppliers', 'usage', 'about'];
+  const TABS = ['terminal', 'overview', 'chat', 'notes'];
+  if (VIEWS.includes(ui.view)) state.view = ui.view;
+  if (TABS.includes(ui.tab)) state.tab = ui.tab;
+  const restoreId = ui.activeId && state.sessions.has(ui.activeId) ? ui.activeId : null;
+
   wireUi();
+  $$('.activity .act').forEach((b) => b.classList.toggle('active', b.dataset.view === state.view));
+  $$('.tabs .tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === state.tab));
+  if (restoreId) selectSession(restoreId, { focus: false });
   renderSidebar();
   renderHead();
   renderStatus();
@@ -143,6 +200,7 @@ function wireUi() {
       state.tab = btn.dataset.tab;
       $$('.tabs .tab').forEach((b) => b.classList.toggle('active', b === btn));
       renderMain();
+      scheduleUiSave();
     });
   });
 
@@ -161,13 +219,43 @@ function wireUi() {
     }, 500);
   });
 
+  // 全局快捷键用捕获阶段：否则终端里的 xterm 会先把同一个按键发给 CLI
+  // （以前 Ctrl+N 在终端聚焦时会同时「新建会话 + 给 CLI 发 ^N」）。
   document.addEventListener('keydown', (e) => {
     // 输入法组字时（打完拼音还没选词）不触发快捷键
     if (e.isComposing || e.keyCode === 229) return;
-    if (e.ctrlKey && e.key.toLowerCase() === 'n') { e.preventDefault(); newSession(); }
-    if (e.ctrlKey && e.key === ',') { e.preventDefault(); openSettings(); }
-    if (e.ctrlKey && e.key.toLowerCase() === 'k') { e.preventDefault(); openCommandPalette(); }
-  });
+    if (!e.ctrlKey || e.altKey) return;
+    // 弹窗开着时不抢快捷键（弹窗自己处理 Esc / Enter）
+    const mask = $('#mask');
+    if (mask && mask.classList.contains('show')) return;
+    const key = e.key.toLowerCase();
+    if (key === 'n') { e.preventDefault(); e.stopPropagation(); newSession(); return; }
+    if (e.key === ',') { e.preventDefault(); e.stopPropagation(); openSettings(); return; }
+    if (key === 'k') { e.preventDefault(); e.stopPropagation(); openCommandPalette(); return; }
+    // Ctrl+= / Ctrl+- / Ctrl+0：终端字号放大 / 缩小 / 复位
+    if (e.key === '=' || e.key === '+' || e.key === '-' || e.key === '_' || e.key === '0') {
+      e.preventDefault(); e.stopPropagation();
+      if (e.key === '0') zoomTerminal(0);
+      else zoomTerminal(e.key === '-' || e.key === '_' ? -1 : 1);
+      return;
+    }
+    // Ctrl+1..6：切换左侧视图（顺序同活动栏）
+    if (/^[1-6]$/.test(e.key)) {
+      const views = $$('.activity .act').map((b) => b.dataset.view);
+      const v = views[Number(e.key) - 1];
+      if (v) { e.preventDefault(); e.stopPropagation(); switchView(v); }
+      return;
+    }
+    // Ctrl+Tab / Ctrl+Shift+Tab：在会话之间轮流切换
+    if (e.key === 'Tab') {
+      e.preventDefault(); e.stopPropagation();
+      const list = state.order.map((id) => state.sessions.get(id)).filter(Boolean);
+      if (list.length < 2) return;
+      const i = list.findIndex((s) => s.id === state.activeId);
+      const next = list[(i + (e.shiftKey ? -1 : 1) + list.length) % list.length];
+      if (next && next.id !== state.activeId) selectSession(next.id, { focus: true });
+    }
+  }, true);
 
   window.addEventListener('resize', () => {
     const id = state.activeId;
@@ -188,6 +276,44 @@ function switchView(view) {
   renderSidebar();
   renderHead();
   renderMain();
+  scheduleUiSave();
+}
+
+/** 把「上次看的是哪个视图 / 页签 / 会话」存进设置，下次启动恢复 */
+function scheduleUiSave() {
+  clearTimeout(window.__uiSaveTimer);
+  window.__uiSaveTimer = setTimeout(() => {
+    api.settings.save({
+      ui: { view: state.view, tab: state.tab, activeId: state.activeId || '' },
+    }).catch(() => {});
+  }, 300);
+}
+
+/** 应用终端字号（9–28px）并同步给 pty，改动存进 settings.terminalFontSize */
+function applyTerminalFontSize(px, opts = {}) {
+  const size = terms.setFontSize(px);
+  state.settings.terminalFontSize = size;
+  const id = state.activeId;
+  if (id) {
+    requestAnimationFrame(() => {
+      const fit = terms.fit(id);
+      if (fit) api.sessions.resize(id, fit.cols, fit.rows);
+    });
+  }
+  if (opts.silent !== true) toast(`终端字号：${size}px`);
+  if (opts.save !== false) {
+    clearTimeout(window.__fontSaveTimer);
+    window.__fontSaveTimer = setTimeout(() => {
+      api.settings.save({ terminalFontSize: size }).catch(() => {});
+    }, 400);
+  }
+  return size;
+}
+
+/** dir: +1 放大 / -1 缩小 / 0 恢复默认 13 */
+function zoomTerminal(dir) {
+  const cur = Number(state.settings.terminalFontSize) || terms.fontSize || 13;
+  applyTerminalFontSize(dir === 0 ? 13 : cur + dir);
 }
 
 /** 模型名 → 颜色（来自供应商配置，甘特图和用量图共用） */
@@ -248,10 +374,15 @@ function bootAnimation() {
 
   app.classList.add('booting');
 
+  // 完整开屏动画只放一次（之后启动只闪一下），别让老用户每次都要等 1.9 秒
+  let seenBefore = false;
+  try { seenBefore = localStorage.getItem('agenthub.splashSeen') === '1'; } catch { /* ignore */ }
+
   let done = false;
   const finish = () => {
     if (done) return;
     done = true;
+    try { localStorage.setItem('agenthub.splashSeen', '1'); } catch { /* ignore */ }
     splash.classList.add('leaving');
     setTimeout(() => splash.remove(), 480);
     setTimeout(() => app.classList.remove('booting'), 2400);
@@ -259,7 +390,7 @@ function bootAnimation() {
 
   splash.addEventListener('click', finish);
   // 参考 Antigravity 的节奏：标记描线 → 字标 → 扫描线 → 工作区错峰入场
-  setTimeout(finish, 1900);
+  setTimeout(finish, seenBefore ? 260 : 1900);
 }
 
 /* ------------------------------------------------------------------ */
@@ -271,12 +402,17 @@ function onSessionEvent(evt) {
   if (evt.type === 'data') {
     terms.write(evt.id, evt.data);
     terms.notifyData(evt.id);      // 画完之后检查光标位置
+    // 这个会话有新输出 → 「对话」页签的缓存作废（切到对话时重新读 transcript）；
+    // 没有新输出的会话缓存保留，切来切去不用重复读盘/重建 DOM
+    const sd = state.sessions.get(evt.id);
+    if (sd) state.chatCache.delete(`${evt.id}:${sd.cliSessionId}`);
     // 后台会话来了输出 → 侧栏标一个「未读」，切过去才消
     // （多开几个会话时，没有这个提示根本不知道后台那个跑完了）
-    if (evt.id !== state.activeId && state.view === 'sessions') {
+    // 不再只在 sessions 视图才记：在看用量/供应商页时后台跑完了，回会话列表也能看到未读。
+    if (evt.id !== state.activeId) {
       if (!state.unread.has(evt.id)) {
         state.unread.add(evt.id);
-        renderSidebar();
+        if (state.view === 'sessions') renderSidebar();
       }
     }
     return;
@@ -607,6 +743,8 @@ function sessionEntry(s, ctx = {}) {
     e.stopPropagation();
     openMenu(e.clientX, e.clientY, [
       { label: '重命名…', run: () => renameSession(s) },
+      { label: '复制全部终端输出', run: () => copySessionOutput(s) },
+      { label: '导出终端输出…', run: () => exportSessionOutput(s) },
       { label: '删除会话', danger: true, run: async () => {
         if (confirm('删除会话「' + s.name + '」？')) await api.sessions.remove(s.id);
       } },
@@ -913,6 +1051,8 @@ function showSessionMenu(e, s) {
     { label: '在资源管理器中打开', run: () => api.shell.openPath(s.cwd) },
     { label: '在独立终端窗口打开', run: () => openInTerminal(s) },
     { label: '复制会话 ID', run: () => navigator.clipboard.writeText(s.cliSessionId || '') },
+    { label: '复制全部终端输出', run: () => copySessionOutput(s) },
+    { label: '导出终端输出…', run: () => exportSessionOutput(s) },
     {
       label: '固定这个组合（点图标直接启动）',
       run: async () => {
@@ -1243,13 +1383,13 @@ function flushPendingWrites(sessionId) {
 
 function selectSession(id, opts = {}) {
   state.activeId = id;
-  state.chatCache.clear();
   // 切到哪个会话，哪个会话的「未读」就清掉
   state.unread.delete(id);
   renderSidebar();
   renderHead();
   renderStatus();
   renderMain();
+  scheduleUiSave();
   // 切到会话时把焦点给终端：CLI 收到焦点序列才会把光标放回输入框，
   // 否则输入法候选窗会停在屏幕最右侧
   if (opts.focus !== false) {
@@ -1338,6 +1478,31 @@ async function openInTerminal(s) {
   else if (res && res.reason) toast(res.reason);
 }
 
+/** 某个会话当前能拿到的终端输出文字（优先 xterm 缓冲区，其次后端留的尾部输出） */
+function sessionOutputText(s) {
+  if (!s) return '';
+  return terms.bufferText(s.id) || s.output || '';
+}
+
+async function copySessionOutput(s) {
+  const text = sessionOutputText(s);
+  if (!text) { toast('这个会话还没有输出'); return; }
+  try {
+    await api.clipboard.write(text);
+    toast(`已复制全部输出（${text.length} 个字符）`);
+  } catch {
+    toast('复制失败');
+  }
+}
+
+async function exportSessionOutput(s) {
+  const text = sessionOutputText(s);
+  if (!text) { toast('这个会话还没有输出'); return; }
+  const res = await api.sessions.export({ name: `${s.customName || s.name || 'session'}.txt`, text });
+  if (res && res.ok) toast(`已导出到 ${res.path}`);
+  else if (res && !res.canceled) toast('导出失败：' + ((res && res.error) || '未知错误'));
+}
+
 /**
  * 命令面板：把「会话 / 供应商 / 模型 / 动作」都放进一个模糊搜索框。
  * 这个项目里「供应商 × 模型」的组合很多，用面板比点三层菜单快得多。
@@ -1392,11 +1557,11 @@ function openCommandPalette() {
   // 动作
   cmds.push({ title: '新建会话', sub: 'Ctrl+N', run: () => newSession() });
   cmds.push({ title: '打开设置', sub: 'Ctrl+,', run: () => openSettings() });
-  cmds.push({ title: '切换到：会话', run: () => switchView('sessions') });
-  cmds.push({ title: '切换到：工程目录', run: () => switchView('projects') });
-  cmds.push({ title: '切换到：活动时间线', run: () => switchView('timeline') });
-  cmds.push({ title: '切换到：模型供应商', run: () => switchView('suppliers') });
-  cmds.push({ title: '切换到：API 用量', run: () => switchView('usage') });
+  cmds.push({ title: '切换到：会话', sub: 'Ctrl+1', run: () => switchView('sessions') });
+  cmds.push({ title: '切换到：工程目录', sub: 'Ctrl+2', run: () => switchView('projects') });
+  cmds.push({ title: '切换到：活动时间线', sub: 'Ctrl+3', run: () => switchView('timeline') });
+  cmds.push({ title: '切换到：模型供应商', sub: 'Ctrl+4', run: () => switchView('suppliers') });
+  cmds.push({ title: '切换到：API 用量', sub: 'Ctrl+5', run: () => switchView('usage') });
   cmds.push({
     title: '重新扫描用量',
     run: () => scanUsage(),
@@ -1405,6 +1570,29 @@ function openCommandPalette() {
     cmds.push({
       title: '在独立终端窗口打开当前会话',
       run: () => openInTerminal(cur),
+    });
+    cmds.push({
+      title: '复制当前会话的全部终端输出',
+      run: () => copySessionOutput(cur),
+    });
+    cmds.push({
+      title: '导出当前会话的终端输出…',
+      run: () => exportSessionOutput(cur),
+    });
+    cmds.push({
+      title: '放大终端字号',
+      sub: 'Ctrl+= / Ctrl+滚轮',
+      run: () => zoomTerminal(1),
+    });
+    cmds.push({
+      title: '缩小终端字号',
+      sub: 'Ctrl+- / Ctrl+滚轮',
+      run: () => zoomTerminal(-1),
+    });
+    cmds.push({
+      title: '终端字号恢复默认',
+      sub: 'Ctrl+0',
+      run: () => zoomTerminal(0),
     });
     cmds.push({
       title: '结束当前会话',

@@ -15,6 +15,7 @@ mod util;
 
 use serde_json::{json, Map, Value};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager, State};
 use lockutil::*;
@@ -26,6 +27,8 @@ pub struct AppState {
     pub remote: Mutex<Option<remote::RemoteRuntime>>,
     pub remote_ctx: Arc<Mutex<Option<Arc<remote::RemoteCtx>>>>,
     pub app: AppHandle,
+    /// 用户已确认退出：关闭窗口时不再拦（有会话在跑时的确认流程用）
+    pub force_close: Arc<AtomicBool>,
 }
 
 fn data_dir() -> PathBuf {
@@ -81,10 +84,21 @@ fn start_remote(state: &AppState) {
     *lock_safe(&state.remote_ctx) = None;
 
     let settings = state.store.get_settings();
-    let cfg = settings.get("mobile").cloned().unwrap_or_else(|| json!({}));
+    let mut cfg = settings.get("mobile").cloned().unwrap_or_else(|| json!({}));
     // 控制台服务和推送是两回事：服务默认开着，推送默认关
     if cfg.get("service").and_then(|v| v.as_bool()) == Some(false) {
         return;
+    }
+    // 首次启动自动生成手机控制台访问令牌：/api/* 不带令牌一律 401，
+    // 防止本机浏览器里的任意网页往终端里注入命令。
+    let has_token = cfg
+        .get("authToken")
+        .and_then(|v| v.as_str())
+        .map(|s| !s.is_empty())
+        .unwrap_or(false);
+    if !has_token {
+        cfg["authToken"] = json!(format!("tk_{}", uuid::Uuid::new_v4().simple()));
+        state.store.save_settings(&json!({ "mobile": cfg.clone() }));
     }
     let port_raw = cfg.get("port").and_then(|v| v.as_f64()).unwrap_or(8777.0) as i64;
     let port = if port_raw <= 0 || port_raw > 65535 { 8777 } else { port_raw as u16 };
@@ -225,12 +239,17 @@ fn sessions_set_model(state: State<'_, AppState>, req: Value) -> Value {
 }
 
 #[tauri::command]
-fn sessions_history(req: Value) -> Value {
-    let cwd = jstr(&req, "cwd");
-    let tool = jstr_or(&req, "tool", "claude");
-    let cli_session_id = jstr(&req, "cliSessionId");
-    let limit = req.get("limit").and_then(|v| v.as_u64()).unwrap_or(60) as usize;
-    history::read_conversation(&cwd, &tool, &cli_session_id, if limit == 0 { 60 } else { limit })
+async fn sessions_history(req: Value) -> Value {
+    // 读 transcript 可能要解析几 MB 的 JSONL：放线程池里跑，别卡主线程（否则切「对话」页签整窗卡住）
+    tauri::async_runtime::spawn_blocking(move || {
+        let cwd = jstr(&req, "cwd");
+        let tool = jstr_or(&req, "tool", "claude");
+        let cli_session_id = jstr(&req, "cliSessionId");
+        let limit = req.get("limit").and_then(|v| v.as_u64()).unwrap_or(60) as usize;
+        history::read_conversation(&cwd, &tool, &cli_session_id, if limit == 0 { 60 } else { limit })
+    })
+    .await
+    .unwrap_or_else(|_| json!({ "messages": [], "error": "读取对话失败" }))
 }
 
 #[tauri::command]
@@ -329,7 +348,12 @@ fn settings_get(state: State<'_, AppState>) -> Value {
 #[tauri::command]
 fn settings_save(state: State<'_, AppState>, req: Value) -> Value {
     let saved = state.store.save_settings(&req);
-    start_remote(&state);
+    // 只有改了「手机联动」设置才需要重启内置 HTTP 服务。
+    // 侧栏宽度 / 终端字号 / 上次视图这类设置频繁保存，不能动不动就把手机服务
+    // 停掉重开（SSE 会断线、端口会闪断，正在跑的连接直接失败）。
+    if req.get("mobile").is_some() {
+        start_remote(&state);
+    }
     saved
 }
 
@@ -485,7 +509,11 @@ async fn quota_fetch(state: State<'_, AppState>, req: Value) -> Result<Value, St
 #[tauri::command]
 async fn usage_scan(state: State<'_, AppState>, req: Value) -> Result<Value, String> {
     let days = req.as_i64().unwrap_or(30);
-    let mut res = usage::scan_usage(days);
+    // 扫描要读大量 transcript 文件（同步 IO）：扔到阻塞线程池，别占着 async 运行时
+    // —— 否则扫描期间配额查询、手机推送、HTTP 服务都会被拖住。
+    let mut res = tauri::async_runtime::spawn_blocking(move || usage::scan_usage(days))
+        .await
+        .unwrap_or_else(|_| json!({ "ok": false, "error": "用量扫描失败" }));
     if let Some(entries) = res.get("entries").and_then(|v| v.as_array()).cloned() {
         let start = entries.len().saturating_sub(5000);
         for e in &entries[start..] {
@@ -577,6 +605,174 @@ fn projects_remove(state: State<'_, AppState>, req: Value) -> Value {
     state.store.remove_project(dir)
 }
 
+/// 用户点了「关闭确认」里的确定：放行关闭并退出。
+/// 走 app.exit → 触发 RunEvent::Exit（先 save_now 再 kill_all）。
+#[tauri::command]
+fn app_exit(state: State<'_, AppState>) -> Value {
+    state.force_close.store(true, Ordering::SeqCst);
+    state.app.exit(0);
+    json!(true)
+}
+
+/// 测试供应商的 API Token 是否可用：GET {origin}/v1/models。
+/// 返回 { ok, status?, url?, message }，供「编辑供应商 → 测试连接」用。
+#[tauri::command]
+async fn supplier_test(req: Value) -> Result<Value, String> {
+    let token = jstr(&req, "token").trim().to_string();
+    let base_url = jstr(&req, "baseUrl").trim().to_string();
+    if token.is_empty() {
+        return Ok(json!({ "ok": false, "message": "请先填写 API Token" }));
+    }
+    // 由 baseUrl 推 origin：https://api.xxx.com/anthropic → https://api.xxx.com
+    let mut origin = base_url.trim_end_matches('/').to_string();
+    if let Some(scheme_end) = origin.find("://") {
+        let rest_start = scheme_end + 3;
+        if let Some(slash) = origin[rest_start..].find('/') {
+            origin.truncate(rest_start + slash);
+        }
+    }
+    let mut urls: Vec<String> = Vec::new();
+    if !origin.is_empty() {
+        urls.push(format!("{}/v1/models", origin));
+    }
+    let b = base_url.trim_end_matches('/').to_string();
+    if b.ends_with("/v1") {
+        urls.push(format!("{}/models", b));
+    } else if !b.is_empty() {
+        let extra = format!("{}/models", b);
+        if !urls.contains(&extra) {
+            urls.push(extra);
+        }
+    }
+    if urls.is_empty() {
+        return Ok(json!({ "ok": false, "message": "这家供应商没配 Base URL，没法测试连接" }));
+    }
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let mut last = String::new();
+    for u in &urls {
+        match client
+            .get(u)
+            .header("Authorization", format!("Bearer {}", token))
+            .send()
+            .await
+        {
+            Ok(res) => {
+                let code = res.status().as_u16();
+                if res.status().is_success() {
+                    return Ok(json!({
+                        "ok": true, "status": code, "url": u,
+                        "message": format!("连接成功（HTTP {}，Key 有效）", code)
+                    }));
+                }
+                if code == 401 || code == 403 {
+                    return Ok(json!({
+                        "ok": false, "status": code, "url": u,
+                        "message": format!("Key 无效或无权限（HTTP {}）", code)
+                    }));
+                }
+                last = format!("HTTP {}（{}）", code, u);
+            }
+            Err(e) => {
+                last = format!("请求失败：{}", e);
+            }
+        }
+    }
+    Ok(json!({ "ok": false, "message": format!("连接失败：{}", last) }))
+}
+
+/// 把前端整理好的终端输出文本弹窗选路径保存成 .txt/.log。
+#[tauri::command]
+async fn sessions_export(req: Value) -> Result<Value, String> {
+    let name = jstr_or(&req, "name", "agenthub-session.txt");
+    let text = jstr(&req, "text");
+    if text.is_empty() {
+        return Ok(json!({ "ok": false, "error": "没有可导出的输出" }));
+    }
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        rfd::FileDialog::new()
+            .set_title("导出会话输出")
+            .set_file_name(&name)
+            .add_filter("文本文件", &["txt", "log"])
+            .save_file()
+    })
+    .await
+    .unwrap_or(None);
+    match picked {
+        Some(p) => match std::fs::write(&p, text.as_bytes()) {
+            Ok(_) => Ok(json!({ "ok": true, "path": p.to_string_lossy() })),
+            Err(e) => Ok(json!({ "ok": false, "error": format!("写入失败：{}", e) })),
+        },
+        None => Ok(json!({ "ok": false, "canceled": true })),
+    }
+}
+
+/// 恢复上次保存的窗口位置 / 大小 / 最大化状态。
+/// 位置要在某块屏幕内才恢复（换过显示器/改过分辨率时不至于把窗口扔到屏幕外）。
+fn restore_window_state(win: &tauri::WebviewWindow, st: &Value) {
+    let w = st.get("width").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+    let h = st.get("height").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+    if w >= 600 && h >= 400 {
+        let _ = win.set_size(tauri::Size::Physical(tauri::PhysicalSize::new(w, h)));
+    }
+    let x = st.get("x").and_then(|v| v.as_i64());
+    let y = st.get("y").and_then(|v| v.as_i64());
+    if let (Some(x), Some(y)) = (x, y) {
+        let visible = win
+            .available_monitors()
+            .map(|ms| {
+                ms.iter().any(|m| {
+                    let p = m.position();
+                    let s = m.size();
+                    let (mx, my) = (p.x as i64, p.y as i64);
+                    x + 120 > mx
+                        && x < mx + s.width as i64 - 80
+                        && y + 60 > my
+                        && y < my + s.height as i64 - 60
+                })
+            })
+            .unwrap_or(false);
+        if visible {
+            let _ = win.set_position(tauri::Position::Physical(tauri::PhysicalPosition::new(
+                x as i32, y as i32,
+            )));
+        }
+    }
+    if st.get("maximized").and_then(|v| v.as_bool()) == Some(true) {
+        let _ = win.maximize();
+    }
+}
+
+/// 后台轮询窗口状态：位置 / 大小 / 最大化有变化就写回 settings.windowState（节流：变了才写）。
+fn watch_window_state(win: tauri::WebviewWindow, store: Arc<store::Store>, mut last: Value) {
+    std::thread::spawn(move || loop {
+        std::thread::sleep(std::time::Duration::from_millis(800));
+        if win.is_minimized().unwrap_or(false) {
+            continue;
+        }
+        let maximized = win.is_maximized().unwrap_or(false);
+        let mut next = if last.is_object() { last.clone() } else { json!({}) };
+        // 最大化时外框尺寸就是全屏尺寸，不能拿它覆盖「普通状态」下的位置/大小
+        if !maximized {
+            if let Ok(p) = win.outer_position() {
+                next["x"] = json!(p.x);
+                next["y"] = json!(p.y);
+            }
+            if let Ok(s) = win.outer_size() {
+                next["width"] = json!(s.width);
+                next["height"] = json!(s.height);
+            }
+        }
+        next["maximized"] = json!(maximized);
+        if next != last {
+            let _ = store.save_settings(&json!({ "windowState": next.clone() }));
+            last = next;
+        }
+    });
+}
+
 /* ================================================================== */
 
 fn main() {
@@ -655,6 +851,33 @@ fn main() {
                                     .await;
                             });
                         }
+                    } else if kind == "idle" {
+                        // 空闲提醒：会话连着 idleMinutes 分钟没有新输出，推一次
+                        let id = jstr(&evt, "id");
+                        let cfg = ctx
+                            .store
+                            .get_settings()
+                            .get("mobile")
+                            .cloned()
+                            .unwrap_or_else(|| json!({}));
+                        let notify_idle = cfg.get("notifyIdle").map(truthy).unwrap_or(false);
+                        let allow = ctx.store.push_enabled_for(&id);
+                        if notify_idle && allow {
+                            let name = jstr(&evt, "name");
+                            let model = jstr(&evt, "model");
+                            let tool = jstr(&evt, "tool");
+                            let label = if model.is_empty() { tool } else { model };
+                            let mins = evt.get("minutes").and_then(|v| v.as_i64()).unwrap_or(10);
+                            let body = format!("{}（{}）已经 {} 分钟没有新输出了", name, label, mins);
+                            let ctx2 = ctx.clone();
+                            tauri::async_runtime::spawn(async move {
+                                let _ = ctx2
+                                    .push_to_phone(json!({
+                                        "title": "会话空闲", "body": body, "group": "AgentHub"
+                                    }))
+                                    .await;
+                            });
+                        }
                     }
                 })
             };
@@ -698,12 +921,46 @@ fn main() {
                 });
             }
 
+            // 窗口状态记忆：恢复上次的位置/大小/最大化，并在后台轮询保存变化
+            let force_close = Arc::new(AtomicBool::new(false));
+            if let Some(win) = app.get_webview_window("main") {
+                let saved_win = store
+                    .get_settings()
+                    .get("windowState")
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                if saved_win.is_object() {
+                    restore_window_state(&win, &saved_win);
+                }
+                watch_window_state(win.clone(), store.clone(), saved_win);
+                // 有会话在跑时点关闭：先拦下来让前端确认，避免误点一下把所有 CLI 会话杀掉
+                let mgr_close = manager.clone();
+                let app_close = app_handle.clone();
+                let force_close_c = force_close.clone();
+                win.on_window_event(move |event| {
+                    if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                        if force_close_c.load(Ordering::SeqCst) {
+                            return;
+                        }
+                        let running = {
+                            let m = lock_safe(&mgr_close);
+                            m.running_count()
+                        };
+                        if running > 0 {
+                            api.prevent_close();
+                            let _ = app_close.emit("close:requested", json!({ "running": running }));
+                        }
+                    }
+                });
+            }
+
             let state = AppState {
                 store,
                 manager,
                 remote: Mutex::new(None),
                 remote_ctx,
                 app: app_handle,
+                force_close,
             };
             start_remote(&state);
             app.manage(state);
@@ -750,6 +1007,7 @@ fn main() {
             sessions_rename,
             sessions_set_model,
             sessions_history,
+            sessions_export,
             sessions_open_console,
             sessions_open_external,
             dialog_pick_dir,
@@ -775,6 +1033,7 @@ fn main() {
             clipboard_read,
             clipboard_write,
             quota_fetch,
+            supplier_test,
             usage_scan,
             usage_get,
             usage_reset,
@@ -783,7 +1042,8 @@ fn main() {
             migrate_apply,
             projects_list,
             projects_add,
-            projects_remove
+            projects_remove,
+            app_exit
         ])
         .build(tauri::generate_context!())
         .unwrap_or_else(|err| {

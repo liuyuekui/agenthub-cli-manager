@@ -31,10 +31,11 @@ if (Test-Path $srcCfg) {
   $cfg.settings.mobile | Add-Member -NotePropertyName port -NotePropertyValue $ApiPort -Force
   $cfg.settings.mobile | Add-Member -NotePropertyName host -NotePropertyValue '127.0.0.1' -Force
   $cfg.settings.mobile | Add-Member -NotePropertyName enabled -NotePropertyValue $false -Force
+  $cfg.settings.mobile | Add-Member -NotePropertyName authToken -NotePropertyValue 'e2e-token-123' -Force
   Write-Utf8NoBom $cfgPath ($cfg | ConvertTo-Json -Depth 30)
 } else {
   $min = @{
-    settings = @{ mobile = @{ service = $true; port = $ApiPort; host = '127.0.0.1'; enabled = $false }; activeSupplierId = '' }
+    settings = @{ mobile = @{ service = $true; port = $ApiPort; host = '127.0.0.1'; enabled = $false; authToken = 'e2e-token-123' }; activeSupplierId = '' }
     suppliers = @(); notes = @{}; projects = @(); templates = @(); agents = @(); schedules = @()
   } | ConvertTo-Json -Depth 10
   Write-Utf8NoBom $cfgPath $min
@@ -51,6 +52,7 @@ $env:AGENTHUB_ALLOW_MULTIPLE = '1'
 $env:API_PORT = "$ApiPort"
 $env:CDP_PORT = "$CdpPort"
 $env:TEST_DIR = $workDir
+$env:API_TOKEN = 'e2e-token-123'
 
 $proc = Start-Process -FilePath $exe -PassThru
 Start-Sleep -Seconds 3

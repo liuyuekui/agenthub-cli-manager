@@ -499,7 +499,9 @@ pub fn write_env_settings(env: &[(String, String)], hooks: Option<Value>) -> Str
 }
 
 /// Claude Code 的 hooks：把事件用 curl 送到本机 HTTP 服务
-pub fn build_hooks(port: u16) -> Option<Value> {
+///
+/// 手机联动服务配了访问令牌（authToken）时，hook 请求也要带上同一个 Bearer 头。
+pub fn build_hooks(port: u16, auth_token: &str) -> Option<Value> {
     if port == 0 {
         return None;
     }
@@ -522,9 +524,14 @@ pub fn build_hooks(port: u16) -> Option<Value> {
     // axum 的 Json 提取器会按 Content-Type 决定怎么解，
     // 没有它就直接 415 "Expected request with `Content-Type: application/json`"，
     // 事件根本进不来（表现就是「开了推送但手机收不到」）。
+    let auth = if auth_token.is_empty() {
+        String::new()
+    } else {
+        format!(" -H \"Authorization: Bearer {}\"", auth_token)
+    };
     let content = format!(
-        "@echo off\r\n\"{}\" -s -m 5 -X POST http://127.0.0.1:{}/api/hook -H \"Content-Type: application/json\" --data-binary @-\r\n",
-        curl, port
+        "@echo off\r\n\"{}\" -s -m 5 -X POST http://127.0.0.1:{}/api/hook{} -H \"Content-Type: application/json\" --data-binary @-\r\n",
+        curl, port, auth
     );
     if std::fs::write(&bat, content).is_err() {
         return None;

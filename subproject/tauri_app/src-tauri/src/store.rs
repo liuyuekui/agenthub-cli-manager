@@ -28,6 +28,8 @@ fn default_mobile() -> Value {
         "url": "",
         "port": 8777,
         "host": "127.0.0.1",
+        // 手机控制台/接口的访问令牌：首次启动自动生成（见 main.rs start_remote）
+        "authToken": "",
         "notifyExit": true,
         "notifyIdle": false,
         "idleMinutes": 10
