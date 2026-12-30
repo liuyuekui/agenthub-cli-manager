@@ -612,3 +612,37 @@ Rust 的 `Mutex` 在持锁线程 panic 后被标记 poisoned，之后每次 `loc
 修法：`.gitattributes` 里把 `*.bat` / `*.cmd` / `*.ps1` 标成 `binary`，
 不参与任何转换。
 
+
+## 10. 0.5.0 新增（2026-12-30）
+
+- **自绘弹窗**：`dialog.js` 的 `confirmDlg` / `promptDlg` 复用 `openDialog`，替换掉所有原生
+  `confirm()` / `prompt()`；破坏性操作主按钮带 `.danger`（红色）。
+- **工作区**：会话分组键 `dirKeyOf`（小写 + `/`），元数据存 `agenthub.json` 的 `workspaces`
+  `{ "<dirKey>": { alias, pinned } }`；组标题可点击折叠（localStorage `agenthub.collapsedGroups`），
+  右键重命名 / 置顶。
+- **概览**：`history::read_conversation` 额外返回 `usage`（最后一条 assistant 消息的
+  input + cache_read + cache_creation）与 `files`（Edit / Write / MultiEdit / NotebookEdit 去重）；
+  前端按供应商 `contextLimit`（缺省 200000）算百分比，改动文件点击走 `shell_show_item`。
+- **子代理**：`history::list_subagents` / `read_subagent_chat` 读
+  `~/.claude/projects/<proj>/<sessionId>/subagents/agent-*.meta.json` + `.jsonl`；
+  会话头胶囊 → `pickSubagent` 谱系列表 → `showSubagentChat` 只读对话。
+- **MCP**：`mcp_list` 只读解析 `~/.claude.json`（顶层 + projects[*].mcpServers）与
+  `~/.codex/config.toml` 的 `[mcp_servers.*]`，设置里只展示不改配置。
+- **定时任务**：`scheduler.rs` 后台线程每 30 秒扫 `schedules`：
+  `daily{time:"HH:MM"}` / `interval{minutes>=5}` / `once{at}`；到点会话不在跑先 `resume`
+  再写 `prompt + \r`；每次执行记 `lastRunAt` + `history`（最多 20 条）；一次性任务跑完自动停用；
+  迁移来的、没有 `rule` 的记录跳过不动。创建弹窗带「授权确认」卡（下次触发时间 + 提示词）。
+- **审批**：`PermissionRequest` hook → `SessionManager::set_approval_by_cli` 挂
+  `pendingApproval {tool, summary, at}`（`public_view` 带出）；`Stop` hook、`write()`、`stop()`、
+  `launch()` 清除。桌面端终端顶部 `.approval-bar` 浮条，「允许」发 `\r`、「拒绝」发 `\x1b`；
+  手机卡片同样有按钮，按键行「允许 / 拒绝」也是这两个字节。
+- **分叉**：`sessions_fork` 以 `resumeId=原 cliSessionId` + `forkSession:true` 启动新会话
+  （`build_command` 给 Claude 追加 `--fork-session`）；Claude 自己生成新 session id，
+  `watch_fork_session_id` 后台在项目目录里认领新出现的 `UUID.jsonl`。
+- **手机服务**：`/api/sessions/:id/input` 支持 `requestId` 幂等（`RemoteCtx.recent_inputs`，
+  最近 200 条）；推送 URL 追加 `&session=<AgentHub id>`，`panel.html` 读 `?session=` 定位并展开；
+  `console_url_for` 在 host 为 `0.0.0.0` / 空时换成本机局域网 IP（UDP connect 探测）；
+  设置里 `mobile_firewall_status` / `mobile_firewall_allow`（PowerShell + UAC）与
+  `mobile_console_url`（给二维码用）。
+- **对话 Markdown**：`markdown.js` 先整段转义再按白名单替换（代码块 / 行内代码 / 粗斜体 / 标题 /
+  列表 / 引用 / http(s) 链接），不透传原始 HTML。
