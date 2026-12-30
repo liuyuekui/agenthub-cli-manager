@@ -33,6 +33,8 @@ if (Test-Path $srcCfg) {
   $cfg.settings.mobile | Add-Member -NotePropertyName enabled -NotePropertyValue $false -Force
   # 测试实例要从未最大化开始：不要继承真实实例记住的 windowState
   if ($cfg.settings.PSObject.Properties.Name -contains 'windowState') { $cfg.settings.PSObject.Properties.Remove('windowState') }
+  # 测试也不继承上次停在哪一页（view / tab / activeId）：测试从默认的「会话」视图开始
+  if ($cfg.settings.PSObject.Properties.Name -contains 'ui') { $cfg.settings.PSObject.Properties.Remove('ui') }
   $cfg.settings.mobile | Add-Member -NotePropertyName authToken -NotePropertyValue 'e2e-token-123' -Force
   Write-Utf8NoBom $cfgPath ($cfg | ConvertTo-Json -Depth 30)
 } else {
