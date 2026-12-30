@@ -773,10 +773,24 @@ try {
       });
       await sleep(250);
       const withPending = (await ev('window.api.sessions.list()')).find((x) => x.id === csid);
-      const pendingUi = await ev(`({
-        needsChips: document.querySelectorAll('#sidebar-list .state-chip.needs').length,
-        workInds: document.querySelectorAll('#sidebar-list .work-ind').length,
-      })`);
+      const pendingUi = await ev(`(() => {
+        // 运行中状态点的旋转弧：用一个探针元素读 ::after 的 animation-name（待确认行的点是琥珀色，不能用它取样）
+        const probe = document.createElement('div');
+        probe.className = 'item running';
+        const d = document.createElement('span');
+        d.className = 'dot running';
+        probe.appendChild(d);
+        probe.style.cssText = 'position:fixed;left:-999px;top:-999px';
+        document.body.appendChild(probe);
+        const spin = getComputedStyle(d, '::after').animationName;
+        probe.remove();
+        return {
+          needsChips: document.querySelectorAll('#sidebar-list .state-chip.needs').length,
+          runningRows: document.querySelectorAll('#sidebar-list .item.running').length,
+          workInds: document.querySelectorAll('#sidebar-list .work-ind').length,
+          spinner: spin,
+        };
+      })()`);
       await httpJson('/api/hook', {
         method: 'POST', headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ hook_event_name: 'Stop', session_id: csv && csv.cliSessionId, last_assistant_message: 'done' }),
@@ -788,8 +802,9 @@ try {
         !!(permHook.ok && withPending && withPending.pendingApproval && withPending.pendingApproval.tool === 'Bash'
           && withPending.pendingApproval.summary === 'rm -rf /tmp/e2e' && afterStop && !afterStop.pendingApproval),
         JSON.stringify({ pending: withPending && withPending.pendingApproval, cleared: afterStop && !afterStop.pendingApproval }).slice(0, 160));
-      check('侧栏工作状态：待确认角标 / 工作中指示条（Stop 后消失）',
-        !!(pendingUi.needsChips >= 1 && pendingUi.workInds >= 1 && clearedNeeds === 0),
+      check('侧栏工作状态：待确认角标 / 运行行状态点旋转弧（无绿色竖条；Stop 后角标消失）',
+        !!(pendingUi.needsChips >= 1 && pendingUi.runningRows >= 1 && pendingUi.workInds === 0
+          && pendingUi.spinner && pendingUi.spinner !== 'none' && clearedNeeds === 0),
         JSON.stringify({ pendingUi, clearedNeeds }));
       if (csid) {
         await ev(`window.api.sessions.stop(${JSON.stringify(csid)})`);

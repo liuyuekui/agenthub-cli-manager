@@ -539,6 +539,7 @@ function itemClass(s) {
   const done = state.done.has(s.id);
   return 'item'
     + (s.id === state.activeId ? ' active' : '')
+    + (s.status === 'running' ? ' running' : '')
     + ((state.unread.has(s.id) && !done) ? ' unread' : '')
     + (done ? ' done' : '')
     + (s.pendingApproval ? ' needs' : '')
@@ -562,21 +563,15 @@ function stateChip(s) {
   return null;
 }
 
-/** 「正在工作」的三根跳动小竖条 */
-function workIndicator() {
-  return h('span', { class: 'work-ind', title: '正在工作' }, h('i'), h('i'), h('i'));
-}
-
-/** 更新时原地同步行内的工作指示与状态角标（不动其它内容） */
+/** 更新时原地同步行内状态角标（不动其它内容；「正在工作」改用状态点旋转光环 + 行底色呼吸，不占文字位） */
 function syncRowIndicators(el, s) {
   const t1 = el.querySelector('.t1');
   if (!t1) return;
   const oldInd = t1.querySelector('.work-ind');
-  if (oldInd) oldInd.remove();
+  if (oldInd) oldInd.remove();            // 兼容旧 DOM：清掉遗留的竖条
   const oldChip = t1.querySelector('.state-chip');
   if (oldChip) oldChip.remove();
   const anchor = t1.querySelector('.launch-row');
-  if (s.status === 'running') t1.insertBefore(workIndicator(), anchor);
   const chip = stateChip(s);
   if (chip) t1.insertBefore(chip, anchor);
 }
@@ -1146,9 +1141,7 @@ function sessionEntry(s, ctx = {}) {
     h('span', { class: 'body-txt' },
       h('span', { class: 't1' },
         h('span', { class: 't1-name' }, s.customName || s.name),
-        // 「正在工作」跳动指示条（仅运行中）
-        s.status === 'running' ? workIndicator() : null,
-        // 「✓ 完成 / 待确认」角标
+        // 「✓ 完成 / 待确认」角标（「正在工作」靠状态点旋转光环 + 行底色呼吸 + 活跃扫光表达）
         stateChip(s),
         // 启动图标：悬停才显现（平时右侧留白，主行更干净）
         launchIcons(s.cwd, s.supplierId, s.model)),

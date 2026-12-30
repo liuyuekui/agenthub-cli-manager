@@ -685,3 +685,5 @@ Rust 的 `Mutex` 在持锁线程 panic 后被标记 poisoned，之后每次 `loc
 - **审批清理**：`SessionManager::write` 只在非焦点上报序列（`\x1b[I` / `\x1b[O`）时清
   `pending_approval`，避免 xterm 聚焦握手误清。
 - **设置**：`desktopAlerts`（默认 true，store.rs DEFAULT_SETTINGS + 设置弹窗复选框）。
+
+- 0.7.1：去掉 `.work-ind` 小竖条；运行中改为 `.item .dot.running::after` 旋转弧（conic-gradient + radial mask）+ `.ios-group .item.running:not(.hot)::before` 行底色呼吸 + `.ios-group .item.hot::before` 整行扫光。

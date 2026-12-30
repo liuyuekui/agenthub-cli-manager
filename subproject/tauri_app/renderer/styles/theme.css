@@ -2346,35 +2346,45 @@ body { font-variant-numeric: tabular-nums; }
   70%  { box-shadow: 0 0 0 7px rgba(227, 179, 65, 0); }
   100% { box-shadow: 0 0 0 0 rgba(227, 179, 65, 0); }
 }
-.item .dot.running { animation: dot-ring 1.8s ease-out infinite; box-shadow: none; }
+.item .dot { position: relative; }
+.item .dot.running {
+  background: var(--ok);
+  box-shadow: 0 0 0 3px rgba(63, 185, 80, .14);
+  animation: none;
+}
+/* 运行中：状态点外圈一段旋转弧（输出活跃时转得更快）—— 取代原来的三根小竖条 */
+.item .dot.running::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
+  border-radius: 50%;
+  background: conic-gradient(from 0deg, transparent 0 58%, rgba(63, 185, 80, .15) 66%, var(--ok) 100%);
+  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 1.8px), #000 calc(100% - 1.6px));
+          mask: radial-gradient(farthest-side, transparent calc(100% - 1.8px), #000 calc(100% - 1.6px));
+  animation: dot-spin 1.8s linear infinite;
+  pointer-events: none;
+}
+.item.hot .dot.running::after { animation-duration: .7s; }
+@keyframes dot-spin { to { transform: rotate(360deg); } }
 .item .dot.pending { background: var(--warn); animation: dot-ring-warn 1.1s ease-out infinite; }
 .tl-dot.running { animation: dot-ring 1.8s ease-out infinite; }
 .tl-dot.pending { animation: dot-ring-warn 1.1s ease-out infinite; }
 
-/* ---- 「正在工作」三根跳动小竖条 ---- */
-.work-ind {
-  display: inline-flex;
-  align-items: flex-end;
-  gap: 2px;
-  height: 11px;
-  flex: 0 0 auto;
-  margin-left: 1px;
+/* ---- 运行中的行：底色呼吸（安静） / 整行扫光（正在输出）----
+   不新增任何文字位符号：状态点旋转弧 + 行底色动效就够了 */
+.ios-group .item.running:not(.hot)::before {
+  content: "";
+  position: absolute; inset: 0;
+  border-radius: inherit;
+  background: rgba(63, 185, 80, .06);
+  animation: row-breathe 2.8s ease-in-out infinite;
+  pointer-events: none;
 }
-.work-ind i {
-  width: 2.5px; height: 4px;
-  border-radius: 1.5px;
-  background: var(--ok);
-  opacity: .85;
-  animation: work-bar 1s ease-in-out infinite;
+@keyframes row-breathe {
+  0%, 100% { opacity: .22; }
+  50% { opacity: 1; }
 }
-.work-ind i:nth-child(2) { animation-delay: .16s; }
-.work-ind i:nth-child(3) { animation-delay: .32s; }
-@keyframes work-bar {
-  0%, 100% { height: 4px; opacity: .5; }
-  50% { height: 11px; opacity: 1; }
-}
-/* 正在输出（最近 6 秒有输出）：整行淡扫光 + 竖条节奏更快 */
-.item.hot::before {
+.ios-group .item.hot::before {
   content: "";
   position: absolute; inset: 0;
   border-radius: inherit;
@@ -2387,7 +2397,6 @@ body { font-variant-numeric: tabular-nums; }
   from { background-position: 160% 0; }
   to   { background-position: -60% 0; }
 }
-.item.hot .work-ind i { animation-duration: .7s; }
 
 /* ---- 状态角标：✓ 完成 / 待确认 ---- */
 .state-chip {
