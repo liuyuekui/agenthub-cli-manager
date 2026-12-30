@@ -546,13 +546,13 @@ function itemClass(s) {
     + (isHot(s) ? ' hot' : '');
 }
 
-/** 状态点：运行中 / 待确认（琥珀，更急） / 退出 */
-function dotClass(s) {
-  if (s.pendingApproval) return 'dot pending';
-  return 'dot ' + s.status;
+/** 行首「状态细轨」：运行中流光 / 待确认琥珀 / 已退出暗轨（取代原来的状态圆点） */
+function railClass(s) {
+  if (s.pendingApproval) return 'rail pending';
+  return 'rail ' + (s.status === 'running' ? 'running' : 'exited');
 }
 
-/** 行内状态角标：待确认优先，其次完成 */
+/** 行内状态文字标签：待确认 > 完成 > 未读（运行中不加标签，只靠细轨流光；退出行无标签） */
 function stateChip(s) {
   if (s.pendingApproval) {
     return h('span', { class: 'state-chip needs', title: 'Claude 在等你确认：' + (s.pendingApproval.tool || '') }, '待确认');
@@ -560,10 +560,13 @@ function stateChip(s) {
   if (state.done.has(s.id)) {
     return h('span', { class: 'state-chip done', title: '这一轮已经做完，点开看看' }, '✓ 完成');
   }
+  if (state.unread.has(s.id)) {
+    return h('span', { class: 'state-chip unread', title: '后台有新输出，点开看看' }, '未读');
+  }
   return null;
 }
 
-/** 更新时原地同步行内状态角标（不动其它内容；「正在工作」改用状态点旋转光环 + 行底色呼吸，不占文字位） */
+/** 更新时原地同步行内状态标签与状态细轨（不动其它内容） */
 function syncRowIndicators(el, s) {
   const t1 = el.querySelector('.t1');
   if (!t1) return;
@@ -574,6 +577,8 @@ function syncRowIndicators(el, s) {
   const anchor = t1.querySelector('.launch-row');
   const chip = stateChip(s);
   if (chip) t1.insertBefore(chip, anchor);
+  const rail = el.querySelector('.rail');
+  if (rail) rail.className = railClass(s);
 }
 
 /** 每 1.5 秒刷一遍「hot」（正在输出）状态：只改 class，不重建 DOM */
@@ -873,7 +878,6 @@ function renderSidebar() {
       const ordered = group.slice().sort((a, b) => (a.startedAt || 0) - (b.startedAt || 0));
       const collapsed = state.collapsedGroups.has(dir);
       const hasUnread = ordered.some((s) => state.unread.has(s.id));
-      const anyRunning = ordered.some((s) => s.status === 'running');
       // 组标题（可点击折叠 / 展开）
       const label = h('div', {
         class: 'group-label' + (collapsed ? ' collapsed' : ''),
@@ -887,9 +891,8 @@ function renderSidebar() {
         // 组标题用工作区名（自定义别名优先，否则目录 basename），不是一长串路径
         h('span', { class: 'gl-name' }, workspaceLabel(dir)),
         pinnedOf(dir) ? h('span', { class: 'gl-pin', title: '已置顶' }, '★') : null,
-        h('span', { class: 'gl-count' }, String(ordered.length)),
-        anyRunning ? h('span', { class: 'gl-live', title: '这个工作区里有会话正在工作' }) : null,
-        collapsed && hasUnread ? h('span', { class: 'gl-unread', title: '折叠的组里有未读输出' }) : null);
+        // 折叠的组里有未读 → 计数 pill 变蓝（不再单独点一颗蓝点）
+        h('span', { class: 'gl-count' + (collapsed && hasUnread ? ' has-unread' : ''), title: collapsed && hasUnread ? '折叠的组里有未读输出' : '' }, String(ordered.length)));
       const toggle = () => {
         if (state.collapsedGroups.has(dir)) state.collapsedGroups.delete(dir);
         else state.collapsedGroups.add(dir);
@@ -1137,7 +1140,7 @@ function sessionEntry(s, ctx = {}) {
     ].filter(Boolean).join('\n'),
     dataset: { sid: s.id, flipKey: 's:' + s.id },
   },
-    h('span', { class: dotClass(s) }),
+    h('span', { class: railClass(s) }),
     h('span', { class: 'body-txt' },
       h('span', { class: 't1' },
         h('span', { class: 't1-name' }, s.customName || s.name),
@@ -1182,9 +1185,9 @@ function sessionEntry(s, ctx = {}) {
       const s = fresh || cur;
       // 状态 / 选中 / 未读 / 完成 / 待确认 / 正在输出：只改 class，不动内容
       el.className = itemClass(s);
-      const dot = el.querySelector('.dot');
-      if (dot) dot.className = dotClass(s);
-      // 工作指示条 + 状态角标（运行状态、待确认、完成 变了要同步）
+      const rail = el.querySelector('.rail');
+      if (rail) rail.className = railClass(s);
+      // 状态细轨 + 状态文字标签（运行状态、待确认、完成、未读 变了要同步）
       syncRowIndicators(el, s);
       // 自定义名（重命名后即时生效）
       const nm = el.querySelector('.t1-name');
@@ -1476,6 +1479,8 @@ function renderStatus() {
   const all = state.order.map((id) => state.sessions.get(id)).filter(Boolean);
   const running = all.filter((s) => s.status === 'running').length;
   $('#sb-sessions').textContent = `${running} 运行 / ${all.length} 个会话`;
+  const sbSum = $('#sb-sum');
+  if (sbSum) sbSum.classList.toggle('on', running > 0);
   const s = state.sessions.get(state.activeId);
   // 没选中会话时工具 / 目录两枚 chip 直接不显示（一排「—」胶囊没意义）
   $('#sb-tool').style.display = s ? '' : 'none';

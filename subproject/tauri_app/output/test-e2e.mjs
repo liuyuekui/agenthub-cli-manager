@@ -274,17 +274,28 @@ try {
         renameRes.ok && renameRes.shown === '自测改名' && renameRes.restored === renameRes.before,
         JSON.stringify(renameRes));
 
-      // 未读角标：后台会话来了输出 → 行上出现 unread 标记
+      // 未读：文字标签「未读」（不是行尾蓝点）；行首是状态细轨而不是圆点
       const unreadRes = await ev(`(async () => {
-        const list = document.querySelector('#sidebar-list');
-        const row = list.querySelector('[data-sid="${sid}"]');
+        const A = window.__agenthub;
+        const row = document.querySelector('#sidebar-list [data-sid="${sid}"]');
         if (!row) return { ok: false, why: 'no row' };
-        const before = row.className;
-        // 模拟后台输出事件
-        const evs = window.__tauriEvents;
-        return { hasUnreadClass: /unread/.test(before) };
+        A.state.unread.add(${JSON.stringify(sid)});
+        A.renderSidebar();
+        await new Promise(r => setTimeout(r, 80));
+        const row2 = document.querySelector('#sidebar-list [data-sid="${sid}"]');
+        const chip = row2 ? row2.querySelector('.state-chip.unread') : null;
+        const after = row2 ? getComputedStyle(row2, '::after') : null;
+        const dotGone = !after || after.content === 'none' || after.display === 'none';
+        const hasRail = !!(row2 && row2.querySelector('.rail'));
+        const hasDot = !!(row2 && row2.querySelector('.dot'));
+        A.state.unread.delete(${JSON.stringify(sid)});
+        A.renderSidebar();
+        await new Promise(r => setTimeout(r, 60));
+        return { ok: true, chip: chip ? chip.textContent : '', dotGone, hasRail, hasDot };
       })()`);
-      check('侧栏支持未读标记（class 存在）', unreadRes.hasUnreadClass !== undefined, JSON.stringify(unreadRes));
+      check('侧栏未读用文字标签「未读」+ 行首状态细轨（无蓝点、无圆点）',
+        !!(unreadRes.ok && unreadRes.chip === '未读' && unreadRes.dotGone && unreadRes.hasRail && !unreadRes.hasDot),
+        JSON.stringify(unreadRes));
 
       // 自绘弹窗（替代原生 prompt / confirm）+ 定时任务弹窗
       const dlgTest = await ev(`(async () => {
@@ -774,20 +785,21 @@ try {
       await sleep(250);
       const withPending = (await ev('window.api.sessions.list()')).find((x) => x.id === csid);
       const pendingUi = await ev(`(() => {
-        // 运行中状态点的旋转弧：用一个探针元素读 ::after 的 animation-name（待确认行的点是琥珀色，不能用它取样）
+        // 运行中细轨的流光动画：用探针元素读 .rail.running 的 animation-name
         const probe = document.createElement('div');
         probe.className = 'item running';
-        const d = document.createElement('span');
-        d.className = 'dot running';
-        probe.appendChild(d);
+        const rail = document.createElement('span');
+        rail.className = 'rail running';
+        probe.appendChild(rail);
         probe.style.cssText = 'position:fixed;left:-999px;top:-999px';
         document.body.appendChild(probe);
-        const spin = getComputedStyle(d, '::after').animationName;
+        const spin = getComputedStyle(rail).animationName;
         probe.remove();
         return {
           needsChips: document.querySelectorAll('#sidebar-list .state-chip.needs').length,
           runningRows: document.querySelectorAll('#sidebar-list .item.running').length,
           workInds: document.querySelectorAll('#sidebar-list .work-ind').length,
+          dots: document.querySelectorAll('#sidebar-list .item .dot').length,
           spinner: spin,
         };
       })()`);
@@ -802,9 +814,9 @@ try {
         !!(permHook.ok && withPending && withPending.pendingApproval && withPending.pendingApproval.tool === 'Bash'
           && withPending.pendingApproval.summary === 'rm -rf /tmp/e2e' && afterStop && !afterStop.pendingApproval),
         JSON.stringify({ pending: withPending && withPending.pendingApproval, cleared: afterStop && !afterStop.pendingApproval }).slice(0, 160));
-      check('侧栏工作状态：待确认角标 / 运行行状态点旋转弧（无绿色竖条；Stop 后角标消失）',
-        !!(pendingUi.needsChips >= 1 && pendingUi.runningRows >= 1 && pendingUi.workInds === 0
-          && pendingUi.spinner && pendingUi.spinner !== 'none' && clearedNeeds === 0),
+      check('侧栏工作状态：待确认标签 / 运行行状态细轨流光（无圆点、无小竖条；Stop 后角标消失）',
+        !!(pendingUi.needsChips >= 1 && pendingUi.runningRows >= 1 && pendingUi.workInds === 0 && pendingUi.dots === 0
+          && pendingUi.spinner === 'rail-flow' && clearedNeeds === 0),
         JSON.stringify({ pendingUi, clearedNeeds }));
       if (csid) {
         await ev(`window.api.sessions.stop(${JSON.stringify(csid)})`);

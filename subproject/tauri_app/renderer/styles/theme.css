@@ -2510,3 +2510,68 @@ body { font-variant-numeric: tabular-nums; }
   color: var(--fg-2);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
+
+/* ==================================================================
+   0.7.2 会话栏「去圆点」：状态细轨流光 + 文字状态标签
+   ================================================================== */
+
+/* 行首状态细轨（取代状态圆点）：已退出 = 极暗短轨；运行中 = 强调色光带上下流动；待确认 = 琥珀流光 */
+.item .rail {
+  flex: 0 0 auto;
+  width: 3px;
+  height: 16px;
+  border-radius: 999px;
+  background: var(--line-3);
+  position: relative;
+  overflow: hidden;
+}
+.item .rail.exited {
+  height: 11px;
+  background: var(--line-2);
+  opacity: .75;
+}
+.item .rail.running {
+  height: 18px;
+  background: linear-gradient(180deg, var(--accent-bg), var(--accent), var(--accent-hi), var(--accent), var(--accent-bg));
+  background-size: 100% 240%;
+  background-position: 50% 0%;
+  animation: rail-flow 2.8s ease-in-out infinite;
+  box-shadow: 0 0 6px var(--accent-glow);
+}
+.item.hot .rail.running {
+  animation-duration: 1.1s;
+  box-shadow: 0 0 10px var(--accent-glow);
+}
+.item .rail.pending {
+  height: 18px;
+  background: linear-gradient(180deg, rgba(227, 179, 65, .2), var(--warn), rgba(227, 179, 65, .2));
+  background-size: 100% 220%;
+  animation: rail-flow 1.3s ease-in-out infinite;
+  box-shadow: 0 0 8px rgba(227, 179, 65, .35);
+}
+@keyframes rail-flow {
+  0%, 100% { background-position: 50% 0%; }
+  50% { background-position: 50% 100%; }
+}
+
+/* 「正在工作」不再额外画符号：安静时只有细轨慢流光（去掉 0.7.1 的整行底色呼吸）；有输出时保留整行扫光 */
+.ios-group .item.running:not(.hot)::before { content: none; display: none; animation: none; }
+
+/* 未读：去掉行尾蓝点，改成和其它状态一样的文字小标签 */
+.item.unread::after { content: none; display: none; animation: none; }
+.state-chip.unread {
+  color: #9ec1ff;
+  background: rgba(79, 140, 255, .14);
+  border: 1px solid rgba(79, 140, 255, .38);
+  animation: chip-pop .32s var(--ease-ios);
+}
+
+/* 折叠组有未读：计数 pill 变蓝（不再另起一颗蓝点） */
+.group-label .gl-count.has-unread {
+  background: var(--accent-bg-strong);
+  color: var(--accent-hi);
+}
+
+/* 标题栏 / 状态栏的运行胶囊：去掉圆点，只留文字（运行时文字变绿） */
+.tb-chip.on { color: #7ee787; border-color: rgba(63, 185, 80, .35); }
+.statusbar .sb.on { color: #7ee787; border-color: rgba(63, 185, 80, .32); }

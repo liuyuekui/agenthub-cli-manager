@@ -22,7 +22,7 @@
     <div class="brand"><span class="logo" id="brand-logo"></span><span>AgentHub</span><span class="sub">多会话 AI CLI 管理器</span></div>
     <div class="spacer"></div>
     <div class="actions">
-      <button class="tb-chip" id="tb-running" title="运行中的会话（点一下回到会话视图）"><span class="dot"></span><span id="tb-running-text">空闲</span></button>
+      <button class="tb-chip" id="tb-running" title="运行中的会话（点一下回到会话视图）"><span id="tb-running-text">空闲</span></button>
       <button class="btn primary" id="btn-new"><span data-icon="plus"></span>新建会话</button>
       <button class="btn" id="btn-add-project"><span data-icon="folder"></span>打开目录</button>
       <button class="btn icon" id="btn-palette" title="命令面板 (Ctrl+K)" aria-label="命令面板"><span data-icon="search"></span></button>
@@ -91,7 +91,7 @@
   </div>
   <!-- 状态栏 -->
   <footer class="statusbar">
-    <span class="sb"><span class="dot ok" id="sb-dot"></span><span id="sb-sessions">0 个会话</span></span>
+    <span class="sb" id="sb-sum"><span id="sb-sessions">0 个会话</span></span>
     <span class="sb mono" id="sb-tool">—</span>
     <span class="sb mono" id="sb-cwd">—</span>
     <span class="spacer"></span>
