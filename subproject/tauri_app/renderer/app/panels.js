@@ -2,6 +2,29 @@ import { h, fmtDur, fmtAgo, fmtTs, fmtMs } from './util.js';
 import { icon } from './icons.js';
 import { colorFor } from './timeline.js';
 import { countUp } from './dom.js';
+import { renderMarkdown } from './markdown.js';
+
+// 对话面板里的「复制代码」按钮：事件委托只绑一次（容器会被反复重绘）
+const mdBound = new WeakSet();
+function bindMarkdownActions(el) {
+  if (mdBound.has(el)) return;
+  mdBound.add(el);
+  el.addEventListener('click', (e) => {
+    const btn = e.target && e.target.closest ? e.target.closest('.md-copy') : null;
+    if (!btn) return;
+    const block = btn.closest('.md-code');
+    const code = block && block.querySelector('code');
+    if (!code) return;
+    const text = code.textContent || '';
+    const write = (window.api && window.api.clipboard && window.api.clipboard.write)
+      ? window.api.clipboard.write(text)
+      : navigator.clipboard.writeText(text);
+    Promise.resolve(write).then(() => {
+      btn.textContent = '已复制';
+      setTimeout(() => { if (btn.isConnected) btn.textContent = '复制'; }, 1200);
+    }).catch(() => {});
+  });
+}
 
 /** 空状态：欢迎页 */
 export function renderWelcome(el, { onNew, onOpenDir, projects = [] }) {
@@ -95,6 +118,7 @@ function skeletonStats() {
 
 /** 对话历史面板 */
 export function renderChat(el, messages, error) {
+  bindMarkdownActions(el);
   el.innerHTML = '';
   if (error) {
     el.append(h('div', { class: 'empty-hint' }, `读取对话失败：${error}`));
@@ -110,7 +134,8 @@ export function renderChat(el, messages, error) {
       h('div', { class: 'role' },
         h('span', { class: 'pill2' }, m.role === 'user' ? '你' : '助手'),
         m.ts ? h('span', {}, new Date(m.ts).toLocaleString('zh-CN')) : null),
-      h('div', { class: 'text' }, m.text)));
+      // 内容按轻量 Markdown 渲染（先转义再替换白名单标签，见 markdown.js）
+      h('div', { class: 'text md', html: renderMarkdown(m.text) })));
   }
   el.scrollTop = el.scrollHeight;
 }

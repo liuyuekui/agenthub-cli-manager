@@ -1,7 +1,7 @@
 import { $, h, toast } from './util.js';
 
 /** 通用弹窗：返回 Promise<表单值|null> */
-export function openDialog({ title, sub, form, okText = '确定', onOk }) {
+export function openDialog({ title, sub, form, okText = '确定', onOk, danger = false, hideCancel = false }) {
   const mask = $('#mask');
   const dlg = $('#dialog');
   $('#dlg-title').textContent = title;
@@ -11,6 +11,8 @@ export function openDialog({ title, sub, form, okText = '确定', onOk }) {
   holder.innerHTML = '';
   holder.append(form);
   $('#dlg-ok').textContent = okText;
+  $('#dlg-ok').classList.toggle('danger', !!danger);
+  $('#dlg-cancel').style.display = hideCancel ? 'none' : '';
   mask.classList.add('show');
   setTimeout(() => {
     const first = holder.querySelector('input,select');
@@ -43,6 +45,60 @@ export function openDialog({ title, sub, form, okText = '确定', onOk }) {
     $('#dlg-ok').addEventListener('click', onOkClick);
     $('#dlg-cancel').addEventListener('click', onCancel);
     document.addEventListener('keydown', onKey);
+  });
+}
+
+/**
+ * 自绘确认弹窗（替代原生 confirm()）。
+ * 原生弹窗在 WebView2 里样式突兀、还会阻塞页面；统一走这个。
+ * @returns {Promise<boolean>}
+ */
+export async function confirmDlg({ title = '请确认', message = '', okText = '确定', danger = false }) {
+  const paras = String(message).split(/\n{2,}/).map((t) => t.trim()).filter(Boolean);
+  const form = h('div', { class: 'confirm-msg' }, ...paras.map((p) => h('p', {}, p)));
+  const res = await openDialog({ title, form, okText, danger, onOk: () => ({ ok: true }) });
+  return !!res;
+}
+
+/**
+ * 自绘输入弹窗（替代原生 prompt()）。
+ * @returns {Promise<string|null>} 取消返回 null
+ */
+export async function promptDlg({ title = '请输入', label = '', value = '', placeholder = '', okText = '确定' }) {
+  const input = h('input', { type: 'text', value, placeholder, spellcheck: 'false' });
+  const form = h('div', { class: 'prompt-form' },
+    label ? h('div', { class: 'hint' }, label) : null,
+    input);
+  const res = await openDialog({ title, form, okText, onOk: () => ({ value: input.value }) });
+  return res ? res.value : null;
+}
+
+/** 快捷键速查（内容与 input/shortcuts.md 同步） */
+const SHORTCUTS = [
+  ['Ctrl + N', '新建会话'],
+  ['Ctrl + K', '命令面板（会话 / 供应商 / 模型 / 动作）'],
+  ['Ctrl + ,', '打开设置'],
+  ['Ctrl + 1 … 6', '切换左侧视图'],
+  ['Ctrl + Tab / Ctrl + Shift + Tab', '下一个 / 上一个会话'],
+  ['Ctrl + = / Ctrl + - / Ctrl + 0', '终端字号 放大 / 缩小 / 复位'],
+  ['Ctrl + 滚轮', '缩放终端字号'],
+  ['Ctrl + Shift + F', '终端内搜索'],
+  ['Ctrl + V / Ctrl + Shift + V', '粘贴'],
+  ['Ctrl + Shift + C', '复制终端选区'],
+  ['Esc', '关闭弹窗'],
+  ['Enter', '确认弹窗（多行文本框内除外）'],
+];
+
+export async function showShortcuts() {
+  const rows = SHORTCUTS.map(([k, v]) => h('div', { class: 'sc-row' }, h('kbd', {}, k), h('span', {}, v)));
+  const form = h('div', { class: 'sc-list' }, ...rows);
+  await openDialog({
+    title: '键盘快捷键',
+    sub: '完整说明见 input/shortcuts.md',
+    form,
+    okText: '关闭',
+    hideCancel: true,
+    onOk: () => ({}),
   });
 }
 
@@ -84,6 +140,8 @@ export async function showNewSession({ settings = {}, projects = [], cwd = '', a
     skipPermissions: settings.skipPermissions !== false,
     resumeId: '',
     supplierId: settings.activeSupplierId || (providers[0] && providers[0].id) || '',
+    // 是否手填了自定义模型（选「自定义模型…」时才显示手填框）
+    customModel: false,
   };
 
   const dirInput = h('input', { type: 'text', value: state.cwd, placeholder: 'D:\\学习资料\\...', spellcheck: 'false' });
@@ -139,6 +197,8 @@ export async function showNewSession({ settings = {}, projects = [], cwd = '', a
       }
       providerSel.append(group);
     }
+    // 模型入口只留这一个下拉；要填列表外的模型就选这一项，手填框才出现
+    providerSel.append(h('option', { value: '__custom__' }, '自定义模型…'));
   };
   fillProviders();
   // 默认选中当前供应商的某个模型
@@ -154,13 +214,45 @@ export async function showNewSession({ settings = {}, projects = [], cwd = '', a
       }
     }
   }
+  // 自定义模型的手填框：平时隐藏，下拉选「自定义模型…」才出现
+  const modelRow = field('自定义模型', modelInput, '填任意模型名；留空则用供应商配置的默认模型');
+  modelRow.style.display = 'none';
+
   providerSel.addEventListener('change', () => {
+    if (providerSel.value === '__custom__') {
+      state.customModel = true;
+      modelRow.style.display = '';
+      modelInput.value = state.model || '';
+      modelInput.focus();
+      return;
+    }
+    state.customModel = false;
+    modelRow.style.display = 'none';
     if (!providerSel.value) { state.supplierId = ''; return; }
     const [sid, model] = providerSel.value.split('::');
     state.supplierId = sid;
     state.model = model || '';
-    modelInput.value = state.model;
   });
+
+  // 模板 / 恢复配置设置模型后，让下拉跟上：列表里有就选它，没有就切到「自定义模型…」
+  const syncModelSelect = (model) => {
+    state.model = model || '';
+    modelInput.value = state.model;
+    if (!state.model) return;
+    const opts = [...providerSel.querySelectorAll('optgroup option')];
+    const hit = opts.find((o) => o.value === `${state.supplierId}::${state.model}`)
+      || opts.find((o) => o.value.split('::')[1] === state.model);
+    if (hit) {
+      providerSel.value = hit.value;
+      state.supplierId = hit.value.split('::')[0];
+      state.customModel = false;
+      modelRow.style.display = 'none';
+    } else {
+      providerSel.value = '__custom__';
+      state.customModel = true;
+      modelRow.style.display = '';
+    }
+  };
 
   // 会话模板（从 cmd manager 导入的老配置）
   let templateRow = null;
@@ -173,10 +265,9 @@ export async function showNewSession({ settings = {}, projects = [], cwd = '', a
       chip.addEventListener('click', () => {
         state.cwd = t.cwd;
         state.tool = t.tool;
-        state.model = t.model || '';
         state.effort = t.effort || state.effort;
         dirInput.value = t.cwd;
-        modelInput.value = state.model;
+        syncModelSelect(t.model || '');
         effortSel.value = state.effort;
         [...toolSeg.children].forEach((c, i) => c.classList.toggle('on',
           ['claude', 'codex', 'cmd'][i] === state.tool));
@@ -192,7 +283,7 @@ export async function showNewSession({ settings = {}, projects = [], cwd = '', a
     field('命令行工具', toolSeg),
     field('工作目录', h('div', { class: 'row' }, dirInput, browse)),
     field('供应商 / 模型配置', providerSel),
-    field('模型（留空则用供应商配置）', modelInput),
+    modelRow,
     field('思考强度', effortSel),
     field('权限', h('label', { class: 'check' }, permChk, h('span', {}, '跳过权限确认（--dangerously-skip-permissions）'))),
     field('恢复会话', resumeInput, '填了就用 <code>--resume</code> 接上之前的对话（Claude Code / Codex 都支持）'));
@@ -214,15 +305,13 @@ export async function showNewSession({ settings = {}, projects = [], cwd = '', a
 
 /** 全局设置 */
 export async function showSettings({ settings = {}, providers = [], api }) {
-  const provider = settings.provider || {};
+  // 说明：以前的「供应商 Base URL / API Token / 上下文长度上限」三个字段是旧版遗留，
+  // 启动会话时只读供应商列表（suppliers），这里填了也不生效，已移除。
+  // agenthub.json 里的旧 settings.provider 数据原样保留，不做删除。
   const state = {
-    baseUrl: provider.baseUrl || '',
-    token: provider.token || '',
     model: settings.model || '',
     effort: settings.effort || 'high',
     skipPermissions: settings.skipPermissions !== false,
-    contextLimit: provider.contextLimit || '',
-    activeProviderId: settings.activeProviderId || (providers[0] && providers[0].id) || '',
     // 启动时自动恢复上次跑着的会话
     autoResume: settings.autoResume !== false,
   };
@@ -243,10 +332,7 @@ export async function showSettings({ settings = {}, providers = [], api }) {
   const autoResumeChk = h('input', { type: 'checkbox', checked: state.autoResume });
   autoResumeChk.addEventListener('change', () => { state.autoResume = autoResumeChk.checked; });
 
-  const baseUrlInput = mk('baseUrl', 'text', 'https://api.example.com/anthropic');
-  const tokenInput = mk('token', 'password', 'sk-…');
   const modelInput = mk('model', 'text', 'MiniMax-M3.1-Flash');
-  const ctxInput = mk('contextLimit', 'text', '1000000');
 
   // 从 cmd manager 导入（原位展开预览，避免嵌套弹窗）
   const importHost = h('div', { class: 'import-host' });
@@ -402,17 +488,11 @@ export async function showSettings({ settings = {}, providers = [], api }) {
       }, '在电脑上打开控制台')));
 
   const form = h('div', { style: { display: 'grid', gap: '14px' } },
-    field('供应商 Base URL', baseUrlInput,
-      '留空则用官方端点。设置后会注入 <code>ANTHROPIC_BASE_URL</code>'),
-    field('API Token', tokenInput,
-      '注入 <code>ANTHROPIC_AUTH_TOKEN</code>，保存在本机配置文件'),
-    field('默认模型', modelInput),
+    field('默认模型', modelInput, '新建会话时预填的模型；API 端点与令牌在「模型供应商」里配置'),
     field('默认思考强度', effortSel),
     field('默认跳过权限确认', h('label', { class: 'check' }, permChk, h('span', {}, '新建会话时默认勾选'))),
     field('自动恢复会话', h('label', { class: 'check' }, autoResumeChk, h('span', {}, '启动时把上次跑着的会话接回来（对话不断）')),
       '关掉的话，重开应用后要手动点一下会话才能继续'),
-    field('上下文长度上限', ctxInput,
-      '注入 <code>CLAUDE_CODE_MAX_CONTEXT_TOKENS</code>'),
     h('div', { class: 'sep-line' }),
     importHost,
     h('div', { class: 'sep-line' }),
@@ -434,12 +514,6 @@ export async function showSettings({ settings = {}, providers = [], api }) {
       mobile: {
         ...mState,
         port: Number(mState.port) || 8777,
-      },
-      provider: {
-        baseUrl: state.baseUrl,
-        token: state.token,
-        model: state.model,
-        contextLimit: state.contextLimit,
       },
     }),
   });

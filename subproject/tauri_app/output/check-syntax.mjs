@@ -12,7 +12,8 @@ const tmp = fs.mkdtempSync(path.join(process.env.TEMP || '.', 'agenthub-check-')
 const files = [];
 (function walk(dir) {
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
-    if (e.name === 'node_modules' || e.name.startsWith('.')) continue;
+    // target / gen 是 cargo 的构建产物（里面也有 .js 资源，但不是源码）
+    if (e.name === 'node_modules' || e.name === 'target' || e.name === 'gen' || e.name.startsWith('.')) continue;
     const p = path.join(dir, e.name);
     if (e.isDirectory()) walk(p);
     else if (/\.(js|mjs|cjs)$/.test(e.name)) files.push(p);

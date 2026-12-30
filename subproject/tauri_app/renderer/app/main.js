@@ -3,7 +3,7 @@ import { fmtNum } from './format.js';
 import { TerminalManager } from './terminal.js';
 import { renderTimeline } from './timeline.js';
 import { renderOverview, renderChat, renderWelcome, renderSuppliers, renderUsage, renderQuota } from './panels.js';
-import { showNewSession, showSettings, showSupplierDialog } from './dialog.js';
+import { showNewSession, showSettings, showSupplierDialog, confirmDlg, promptDlg, showShortcuts } from './dialog.js';
 import { icon } from './icons.js';
 import { syncList, resetList, countUp, flip } from './dom.js';
 import { openPalette } from './palette.js';
@@ -41,7 +41,19 @@ const state = {
   unread: new Set(),
   /** CLI 还没起来时打进去的字：sessionId -> 攒着的字符 */
   pendingWrites: new Map(),
+  /** 侧栏里折叠起来的工作区分组（纯界面偏好，存 localStorage） */
+  collapsedGroups: loadCollapsedGroups(),
 };
+
+const COLLAPSED_KEY = 'agenthub.collapsedGroups';
+function loadCollapsedGroups() {
+  try { return new Set(JSON.parse(localStorage.getItem(COLLAPSED_KEY) || '[]')); }
+  catch { return new Set(); }
+}
+function saveCollapsedGroups() {
+  try { localStorage.setItem(COLLAPSED_KEY, JSON.stringify([...state.collapsedGroups])); }
+  catch { /* localStorage 不可用时只是不记住折叠状态 */ }
+}
 
 const terms = new TerminalManager($('#term-wrap'), {
   onData: (id, data) => {
@@ -147,11 +159,15 @@ async function init() {
   api.push.onResult((r) => { if (r && !r.ok) toast(r.msg); });
 
   // 有会话在跑时点关闭：后端会拦下来，这里确认后再放行
-  api.app.onCloseRequested((p) => {
+  api.app.onCloseRequested(async (p) => {
     const n = (p && p.running) || 0;
-    if (window.confirm(`还有 ${n} 个会话正在运行。\n\n退出后它们会被结束（下次打开 AgentHub 会自动恢复对话）。\n确定退出吗？`)) {
-      api.app.exit();
-    }
+    const ok = await confirmDlg({
+      title: '退出 AgentHub？',
+      message: `还有 ${n} 个会话正在运行。\n\n退出后它们会被结束（下次打开 AgentHub 会自动恢复对话）。\n\n确定退出吗？`,
+      okText: '退出',
+      danger: true,
+    });
+    if (ok) api.app.exit();
   });
 
   // 上次运行留下的会话（含历史输出和对话记录）——启动时加载一次
@@ -190,6 +206,7 @@ function wireUi() {
     await newSession(dir);
   });
   $('#btn-settings').addEventListener('click', () => openSettings());
+  $('#btn-palette').addEventListener('click', () => openCommandPalette());
 
   $$('.activity .act').forEach((btn) => {
     btn.addEventListener('click', () => switchView(btn.dataset.view));
@@ -202,6 +219,19 @@ function wireUi() {
       renderMain();
       scheduleUiSave();
     });
+  });
+
+  // 页签栏右侧的搜索按钮：打开当前会话的终端搜索（等同 Ctrl+Shift+F）
+  $('#tab-search').addEventListener('click', () => {
+    const s = state.sessions.get(state.activeId);
+    if (!s) return;
+    if (state.tab !== 'terminal') {
+      state.tab = 'terminal';
+      $$('.tabs .tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === 'terminal'));
+      renderMain();
+      scheduleUiSave();
+    }
+    terms.openSearch(s.id);
   });
 
   const notes = $('#notes-input');
@@ -512,14 +542,34 @@ function renderSidebar() {
       const gkey = 'g:' + dir;
       // 同目录的会话按启动时间排序：老的在上，新的在下
       const ordered = group.slice().sort((a, b) => (a.startedAt || 0) - (b.startedAt || 0));
-      // 组标题
-      items.push({
-        key: gkey,
-        el: h('div', { class: 'group-label', dataset: { flipKey: gkey } },
-          // 组标题用项目名（目录 basename），不是一长串路径
-          h('span', { class: 'gl-name', title: dir }, projectName(dir)),
-          h('span', { class: 'gl-count' }, String(ordered.length))),
+      const collapsed = state.collapsedGroups.has(dir);
+      const hasUnread = ordered.some((s) => state.unread.has(s.id));
+      // 组标题（可点击折叠 / 展开）
+      const label = h('div', {
+        class: 'group-label' + (collapsed ? ' collapsed' : ''),
+        dataset: { flipKey: gkey },
+        role: 'button',
+        tabindex: '0',
+        'aria-expanded': collapsed ? 'false' : 'true',
+        title: dir,
+      },
+        h('span', { class: 'gl-arrow', html: icon('chevron') }),
+        // 组标题用项目名（目录 basename），不是一长串路径
+        h('span', { class: 'gl-name' }, projectName(dir)),
+        h('span', { class: 'gl-count' }, String(ordered.length)),
+        collapsed && hasUnread ? h('span', { class: 'gl-unread', title: '折叠的组里有未读输出' }) : null);
+      const toggle = () => {
+        if (state.collapsedGroups.has(dir)) state.collapsedGroups.delete(dir);
+        else state.collapsedGroups.add(dir);
+        saveCollapsedGroups();
+        renderSidebar();
+      };
+      label.addEventListener('click', toggle);
+      label.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); toggle(); }
       });
+      items.push({ key: gkey, el: label });
+      if (collapsed) continue;
       // iOS 风格：同组的会话装进一个圆角容器，行与行之间是内缩的分隔线
       const groupBox = h('div', { class: 'ios-group' });
       ordered.forEach((s, idx) => {
@@ -553,10 +603,27 @@ function renderSidebar() {
             h('span', { class: 't2-dot', style: { background: 'var(--accent)', opacity: .7 } }))),
         h('span', { class: 'tool-dot cmd' }));
       item.addEventListener('click', () => newSession(p.path));
-      item.addEventListener('contextmenu', async (e) => {
+      item.addEventListener('contextmenu', (e) => {
         e.preventDefault();
-        state.projects = await api.projects.remove(p.path);
-        renderSidebar();
+        e.stopPropagation();
+        openMenu(e.clientX, e.clientY, [
+          { label: '在资源管理器中打开', run: () => api.shell.openPath(p.path) },
+          {
+            label: '从列表移除',
+            danger: true,
+            run: async () => {
+              const ok = await confirmDlg({
+                title: '移除工程目录',
+                message: `从列表移除「${p.name}」？\n\n只移出常用目录列表，不会删除磁盘上的文件夹，也不会删除该目录下的会话。`,
+                okText: '移除',
+                danger: true,
+              });
+              if (!ok) return;
+              state.projects = await api.projects.remove(p.path);
+              renderSidebar();
+            },
+          },
+        ]);
       });
       box.append(item);
     });
@@ -691,9 +758,14 @@ function pathTailLabel(cwd) {
  *
  * 自定义名比目录名有辨识度得多 —— 同一个目录下开好几个会话时靠它区分。
  */
-function renameSession(s) {
+async function renameSession(s) {
   const cur = s.customName || s.name || '';
-  const next = prompt('给这个会话起个名字（留空恢复成项目名）：', cur);
+  const next = await promptDlg({
+    title: '重命名会话',
+    label: '给这个会话起个名字（留空恢复成项目名）：',
+    value: cur,
+    okText: '保存',
+  });
   if (next == null) return;
   api.sessions.rename(s.id, next).then((view) => {
     if (!view) return;
@@ -746,7 +818,13 @@ function sessionEntry(s, ctx = {}) {
       { label: '复制全部终端输出', run: () => copySessionOutput(s) },
       { label: '导出终端输出…', run: () => exportSessionOutput(s) },
       { label: '删除会话', danger: true, run: async () => {
-        if (confirm('删除会话「' + s.name + '」？')) await api.sessions.remove(s.id);
+        const ok = await confirmDlg({
+          title: '删除会话',
+          message: `删除会话「${s.name}」？`,
+          okText: '删除',
+          danger: true,
+        });
+        if (ok) await api.sessions.remove(s.id);
       } },
     ]);
   });
@@ -996,10 +1074,13 @@ function modelSwitchControl(s) {
     const [supplierId, model] = sel.value.split('::');
     const sameSupplier = supplierId === s.supplierId;
     if (!sameSupplier) {
-      const ok = confirm(
-        `「${s.model || '当前模型'}」→「${model}」\n\n` +
-        `这属于换供应商，运行中的终端没法改环境变量，会原地重启这个会话` +
-        `（尽量用会话 ID 续上之前的对话）。继续吗？`);
+      const ok = await confirmDlg({
+        title: '切换供应商',
+        message: `「${s.model || '当前模型'}」→「${model}」\n\n` +
+          `这属于换供应商，运行中的终端没法改环境变量，会原地重启这个会话` +
+          `（尽量用会话 ID 续上之前的对话）。继续吗？`,
+        okText: '继续',
+      });
       if (!ok) { renderHead(); return; }
     }
     const updated = await api.sessions.setModel(s.id, { supplierId, model });
@@ -1040,8 +1121,10 @@ function renderStatus() {
 
   const ime = $('#sb-ime');
   const composing = state.ime === 'composing';
+  // 常态不占位置，只在输入法组字中显示
+  ime.style.display = composing ? '' : 'none';
   ime.querySelector('.dot').className = `dot ${composing ? 'ime' : 'ok'}`;
-  ime.querySelector('span:last-child').textContent = composing ? '输入法组字中' : '输入法就绪';
+  ime.querySelector('span:last-child').textContent = composing ? '输入法组字中' : '';
 }
 
 function showSessionMenu(e, s) {
@@ -1074,11 +1157,14 @@ function showSessionMenu(e, s) {
       danger: true,
       run: async () => {
         const running = s.status === 'running';
-        const ok = confirm(
-          `删除会话「${s.name}」？\n\n` +
-          (running ? '会先结束正在运行的进程。' : '') +
-          '备注按目录保留，不会丢。',
-        );
+        const ok = await confirmDlg({
+          title: '删除会话',
+          message: `删除会话「${s.name}」？` +
+            (running ? '\n\n会先结束正在运行的进程。' : '') +
+            '\n\n备注按目录保留，不会丢。',
+          okText: '删除',
+          danger: true,
+        });
         if (ok) await api.sessions.remove(s.id);
       },
     },
@@ -1113,8 +1199,10 @@ function closeMenu() {
 
 function renderMain() {
   const isSpecial = state.view !== 'sessions' && state.view !== 'projects';
+  const activeSession = state.sessions.get(state.activeId);
   $$('.panel').forEach((p) => p.classList.remove('active'));
-  $$('.tabs').forEach((t) => t.style.display = isSpecial ? 'none' : '');
+  // 特殊视图、或者还没选中会话（欢迎页）时都不显示页签
+  $$('.tabs').forEach((t) => t.style.display = (isSpecial || !activeSession) ? 'none' : '');
 
   if (state.view === 'suppliers') {
     $('.panel[data-panel="overview"]').classList.add('active');
@@ -1139,7 +1227,13 @@ function renderMain() {
       onEdit: (sup) => showSupplierEditor(sup),
       onAdd: () => showSupplierEditor(null),
       onRemove: async (sup) => {
-        if (!confirm(`删除供应商「${sup.name}」？\n\n只删本机这份配置，不会动你的 API 账户。`)) return;
+        const ok = await confirmDlg({
+          title: '删除供应商',
+          message: `删除供应商「${sup.name}」？\n\n只删本机这份配置，不会动你的 API 账户。`,
+          okText: '删除',
+          danger: true,
+        });
+        if (!ok) return;
         state.suppliers = await api.suppliers.remove(sup.id);
         state.providers = state.suppliers;
         state.settings = await api.settings.get();
@@ -1169,7 +1263,13 @@ function renderMain() {
       scanning: !!state.usageScanning,
       onScan: () => scanUsage(),
       onReset: async () => {
-        if (!confirm('清零本地用量账本吗？（不会删 CLI 的会话记录，重新扫描还会算回来）')) return;
+        const ok = await confirmDlg({
+          title: '清零用量账本',
+          message: '清零本地用量账本吗？\n\n不会删 CLI 的会话记录，重新扫描还会算回来。',
+          okText: '清零',
+          danger: true,
+        });
+        if (!ok) return;
         await api.usage.reset();
         await scanUsage();
       },
@@ -1557,6 +1657,7 @@ function openCommandPalette() {
   // 动作
   cmds.push({ title: '新建会话', sub: 'Ctrl+N', run: () => newSession() });
   cmds.push({ title: '打开设置', sub: 'Ctrl+,', run: () => openSettings() });
+  cmds.push({ title: '键盘快捷键', sub: '速查表', run: () => showShortcuts() });
   cmds.push({ title: '切换到：会话', sub: 'Ctrl+1', run: () => switchView('sessions') });
   cmds.push({ title: '切换到：工程目录', sub: 'Ctrl+2', run: () => switchView('projects') });
   cmds.push({ title: '切换到：活动时间线', sub: 'Ctrl+3', run: () => switchView('timeline') });

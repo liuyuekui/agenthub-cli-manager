@@ -117,6 +117,7 @@ export const ICONS = {
     <path d="M3 3l18 18"/>`),
 
   chevron: wrap(`<path d="M9 6l6 6-6 6"/>`),
+  search: wrap(`<circle cx="11" cy="11" r="6.4"/><path d="M20 20l-4.2-4.2"/>`),
   bolt: wrap(`<path d="M13 2L4.5 13.5H11l-1 8.5 8.5-11.5H12z"/>`),
 
   /* --- 品牌标记：闭环框图 --- */

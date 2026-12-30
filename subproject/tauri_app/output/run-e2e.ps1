@@ -31,6 +31,8 @@ if (Test-Path $srcCfg) {
   $cfg.settings.mobile | Add-Member -NotePropertyName port -NotePropertyValue $ApiPort -Force
   $cfg.settings.mobile | Add-Member -NotePropertyName host -NotePropertyValue '127.0.0.1' -Force
   $cfg.settings.mobile | Add-Member -NotePropertyName enabled -NotePropertyValue $false -Force
+  # 测试实例要从未最大化开始：不要继承真实实例记住的 windowState
+  if ($cfg.settings.PSObject.Properties.Name -contains 'windowState') { $cfg.settings.PSObject.Properties.Remove('windowState') }
   $cfg.settings.mobile | Add-Member -NotePropertyName authToken -NotePropertyValue 'e2e-token-123' -Force
   Write-Utf8NoBom $cfgPath ($cfg | ConvertTo-Json -Depth 30)
 } else {
