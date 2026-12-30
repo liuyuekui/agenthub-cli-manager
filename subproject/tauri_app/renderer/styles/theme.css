@@ -4,6 +4,10 @@
    ================================================================== */
 
 :root {
+  /* 让 WebView2 把原生控件（滚动条 / 下拉 / 复选框 / 日期选择器）也按深色画 ——
+     少了这一行，标准滚动条和表单控件会掉回亮色（白轨道） */
+  color-scheme: dark;
+
   /* 底色层次 */
   --bg-0: #0a0c11;          /* 应用底 */
   --bg-1: #0f1218;          /* 侧边栏 */
@@ -19,8 +23,13 @@
   /* 文字 */
   --fg-0: #e8ebf2;
   --fg-1: #a7b0c0;
-  --fg-2: #6d7686;
-  --fg-3: #4b5364;
+  --fg-2: #8a93a5;
+  --fg-3: #5f6879;
+
+  /* 滚动条（和 --line-3 同色相的蓝灰半透明） */
+  --scroll-thumb: rgba(148, 163, 184, .26);
+  --scroll-thumb-hover: rgba(148, 163, 184, .46);
+  --scroll-thumb-active: rgba(148, 163, 184, .62);
 
   /* 强调色 */
   --accent: #4f8cff;
@@ -75,10 +84,13 @@ html, body {
 }
 
 button, input, select, textarea { font-family: inherit; font-size: inherit; color: inherit; }
+/* 全站滚动条：透明轨道 + 蓝灰半透明滑块（视觉宽度 = 声明宽度 - 2×2px 透明边） */
 ::-webkit-scrollbar { width: 10px; height: 10px; }
-::-webkit-scrollbar-thumb { background: #2a3140; border-radius: 6px; border: 2px solid transparent; background-clip: content-box; }
-::-webkit-scrollbar-thumb:hover { background: #3a4356; background-clip: content-box; }
+::-webkit-scrollbar-thumb { background: var(--scroll-thumb); border-radius: 999px; border: 2px solid transparent; background-clip: content-box; }
+::-webkit-scrollbar-thumb:hover { background: var(--scroll-thumb-hover); background-clip: content-box; }
+::-webkit-scrollbar-thumb:active { background: var(--scroll-thumb-active); background-clip: content-box; }
 ::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-corner { background: transparent; }
 
 #app {
   display: grid;
@@ -564,6 +576,9 @@ button, input, select, textarea { font-family: inherit; font-size: inherit; colo
 .term-host .xterm { height: 100%; }
 .xterm .xterm-viewport { background: transparent !important; }
 .xterm-viewport::-webkit-scrollbar { width: 10px; }
+.xterm-viewport::-webkit-scrollbar-thumb { background: var(--scroll-thumb); border-radius: 999px; border: 2px solid transparent; background-clip: content-box; }
+.xterm-viewport::-webkit-scrollbar-thumb:hover { background: var(--scroll-thumb-hover); background-clip: content-box; }
+.xterm-viewport::-webkit-scrollbar-track { background: transparent; }
 
 /* ---------------- 欢迎页 ---------------- */
 
@@ -757,13 +772,17 @@ button, input, select, textarea { font-family: inherit; font-size: inherit; colo
 .dialog {
   width: min(560px, 92vw);
   max-height: 86vh;
-  overflow: auto;
+  /* 头尾固定、表单区自己滚：长弹窗（设置 / 定时任务）的「保存 / 关闭」不会被滚出视野 */
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
   border: 1px solid var(--line-2);
   border-radius: var(--radius-l);
   background: var(--bg-2);
   box-shadow: var(--shadow-2);
   animation: pop .16s var(--ease);
 }
+.dialog h2, .dialog .sub, .dialog .foot { flex: 0 0 auto; }
 @keyframes pop { from { transform: translateY(6px) scale(.99); opacity: 0; } }
 .dialog h2 {
   margin: 0;
@@ -771,7 +790,7 @@ button, input, select, textarea { font-family: inherit; font-size: inherit; colo
   font-size: 15px;
 }
 .dialog .sub { padding: 6px 20px 0; color: var(--fg-2); font-size: 12px; }
-.form { padding: 16px 20px 20px; display: grid; gap: 14px; }
+.form { padding: 16px 20px 20px; display: grid; gap: 14px; overflow: auto; min-height: 0; }
 .field { display: grid; gap: 6px; }
 .field label { font-size: 11.5px; color: var(--fg-2); font-weight: 500; }
 .field input[type=text], .field input[type=password], .field select {
@@ -805,6 +824,17 @@ button, input, select, textarea { font-family: inherit; font-size: inherit; colo
   border-radius: 0 0 var(--radius-l) var(--radius-l);
 }
 .hint { font-size: 11px; color: var(--fg-3); line-height: 1.7; }
+/* 空状态：居中 + 次级色 + 足够留白；里面可以放一个按钮（dsh-go 的三态规范） */
+.empty-hint {
+  display: grid;
+  gap: 10px;
+  justify-items: center;
+  padding: 26px 16px;
+  text-align: center;
+  color: var(--fg-2);
+  font-size: 12.5px;
+  line-height: 1.75;
+}
 .hint code { font-family: var(--mono); background: var(--bg-3); padding: 1px 5px; border-radius: 4px; color: var(--fg-1); }
 
 /* ---------------- 会话模板 / 导入 ---------------- */
@@ -1577,15 +1607,22 @@ button, input, select, textarea { font-family: inherit; font-size: inherit; colo
   transition: color .18s var(--ease-ios);
 }
 
-/* ---- 侧栏整体：滚动条更细、悬停更柔和 ---- */
-.sidebar-list { padding: 2px 10px 16px; scrollbar-width: thin; }
+/* ---- 侧栏整体：滚动条更细、悬停更柔和 ----
+   注意：这里不能用 scrollbar-width / scrollbar-color —— Chromium 121+ 里
+   标准属性会让 ::-webkit-scrollbar-* 整组失效，掉回系统默认（亮色）滚动条。 */
+.sidebar-list { padding: 2px 10px 16px; }
 .sidebar-list::-webkit-scrollbar { width: 8px; }
 .sidebar-list::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, .09);
-  border-radius: 4px;
-  border: none;
+  background: var(--scroll-thumb);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
 }
-.sidebar-list::-webkit-scrollbar-thumb:hover { background: rgba(255, 255, 255, .16); }
+.sidebar-list::-webkit-scrollbar-thumb:hover { background: var(--scroll-thumb-hover); background-clip: content-box; }
+.sidebar-list::-webkit-scrollbar-thumb:active { background: var(--scroll-thumb-active); background-clip: content-box; }
+/* 鼠标进入列表时提亮一档：常态淡显，不抢内容 */
+.sidebar-list:hover::-webkit-scrollbar-thumb { background: var(--scroll-thumb-hover); background-clip: content-box; }
+.sidebar-list::-webkit-scrollbar-track { background: transparent; }
 
 /* ---- iOS 分组列表：圆角容器 + 内缩分隔线 ---- */
 .ios-group {

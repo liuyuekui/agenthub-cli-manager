@@ -652,6 +652,15 @@ function upsertSession(session) {
 /* 侧边栏                                                              */
 /* ------------------------------------------------------------------ */
 
+/**
+ * 侧栏空状态：走 syncList 的固定 key「empty」——
+ * 以前是 list.append 直接塞，每重绘一次就多一行，有会话了也不消失。
+ */
+function sidebarEmpty(list, text, action) {
+  const el = h('div', { class: 'empty-hint' }, h('span', {}, text), action || null);
+  syncList(list, [{ key: 'empty', el }]);
+}
+
 function renderSidebar() {
   const list = $('#sidebar-list');
   const title = $('#sidebar-title');
@@ -670,7 +679,7 @@ function renderSidebar() {
     const sessions = state.order.map((id) => state.sessions.get(id)).filter(Boolean);
     setCount($('#sidebar-count'), sessions.length);
     if (!sessions.length) {
-      list.append(h('div', { class: 'empty-hint' }, '还没有会话。点右上角「新建会话」。'));
+      sidebarEmpty(list, '还没有会话', h('button', { class: 'btn primary', onclick: () => newSession() }, '新建会话'));
       return;
     }
     // 按工作目录分组。
@@ -741,7 +750,7 @@ function renderSidebar() {
     title.textContent = '工程目录';
     setCount($('#sidebar-count'), state.projects.length);
     if (!state.projects.length) {
-      list.append(h('div', { class: 'empty-hint' }, '还没有常用目录。点右上角「打开目录」。'));
+      sidebarEmpty(list, '还没有常用目录', h('button', { class: 'btn', onclick: () => $('#btn-add-project').click() }, '打开目录'));
       return;
     }
     // 和会话视图一致：圆角容器 + 内缩分隔线
@@ -789,7 +798,7 @@ function renderSidebar() {
     title.textContent = '模型供应商';
     setCount($('#sidebar-count'), state.suppliers.length);
     if (!state.suppliers.length) {
-      list.append(h('div', { class: 'empty-hint' }, '还没有供应商。右侧点「新增供应商」，或在设置里导入。'));
+      sidebarEmpty(list, '还没有供应商。右侧点「新增供应商」，或在设置里导入。');
       return;
     }
     const box = h('div', { class: 'ios-group' });
@@ -834,7 +843,7 @@ function renderSidebar() {
     const rows = Object.entries(u.byModel || {})
       .sort((a, b) => (b[1].input + b[1].output + b[1].cacheRead) - (a[1].input + a[1].output + a[1].cacheRead));
     if (!rows.length) {
-      list.append(h('div', { class: 'empty-hint' }, '还没统计到用量 —— 点「重新扫描」'));
+      sidebarEmpty(list, '还没统计到用量', h('button', { class: 'btn', onclick: () => scanUsage() }, '重新扫描'));
       return;
     }
     const box = h('div', { class: 'ios-group' });
@@ -857,8 +866,8 @@ function renderSidebar() {
   }
   title.textContent = state.view === 'timeline' ? '时间线' : '关于';
   setCount($('#sidebar-count'), '');
-  list.append(h('div', { class: 'empty-hint' },
-    state.view === 'timeline' ? '右侧查看所有会话的活动时间线' : 'AgentHub · 多会话 AI CLI 管理器'));
+  sidebarEmpty(list,
+    state.view === 'timeline' ? '右侧查看所有会话的活动时间线' : 'AgentHub · 多会话 AI CLI 管理器');
 }
 
 /** 侧栏计数：数字滚动 */

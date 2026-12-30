@@ -341,13 +341,31 @@ try {
         const hasFw = !!document.querySelector('.fw-row');
         const hasQr = !!document.querySelector('.qr-box');
         const hasOldProvider = !![...document.querySelectorAll('#dlg-form label')].find(l => /Base URL|API Token|上下文长度上限/.test(l.textContent));
+        // P0 视觉根因：深色原生控件 / 侧栏滚动条走 webkit / 空状态有样式 / 弹窗页脚固定
+        const colorScheme = getComputedStyle(document.documentElement).colorScheme;
+        const sbSW = getComputedStyle(document.querySelector('.sidebar-list')).scrollbarWidth;
+        const probe = document.createElement('div');
+        probe.className = 'empty-hint';
+        document.body.appendChild(probe);
+        const eh = getComputedStyle(probe);
+        const emptyHintStyled = eh.textAlign === 'center' && parseFloat(eh.paddingTop) > 0;
+        probe.remove();
+        const dlgEl = document.querySelector('#dialog');
+        const foot = document.querySelector('.foot');
+        const dlgFlex = getComputedStyle(dlgEl).flexDirection;
+        const rf = foot.getBoundingClientRect();
+        const rd = dlgEl.getBoundingClientRect();
+        const footVisible = rf.bottom <= rd.bottom + 1 && rf.top >= rd.top - 1;
         document.querySelector('#dlg-cancel').click();
         await new Promise(r => setTimeout(r, 120));
-        return { title, maskOpen, hasMcp, hasFw, hasQr, hasOldProvider };
+        return { title, maskOpen, hasMcp, hasFw, hasQr, hasOldProvider, colorScheme, sbSW, emptyHintStyled, dlgFlex, footVisible };
       })()`);
       check('设置弹窗：旧 provider 字段已移除 + MCP / 防火墙 / 二维码区就位',
         !!(setTest.title === '设置' && setTest.maskOpen && setTest.hasMcp && setTest.hasFw && setTest.hasQr && !setTest.hasOldProvider),
-        JSON.stringify(setTest));
+        JSON.stringify(setTest).slice(0, 200));
+      check('P0：深色原生控件 / 侧栏滚动条走 webkit / 空状态有样式 / 弹窗页脚固定',
+        !!(setTest.colorScheme === 'dark' && setTest.sbSW !== 'thin' && setTest.emptyHintStyled && setTest.dlgFlex === 'column' && setTest.footVisible),
+        JSON.stringify({ cs: setTest.colorScheme, sb: setTest.sbSW, eh: setTest.emptyHintStyled, flex: setTest.dlgFlex, foot: setTest.footVisible }));
 
       // 侧栏分组折叠（点组标题收起，再点展开）
       const foldTest = await ev(`(async () => {
@@ -365,6 +383,31 @@ try {
       })()`);
       check('侧栏分组可折叠（localStorage 记忆 + 再点展开）',
         !!(foldTest.ok && foldTest.collapsed && foldTest.storedLen > 2 && foldTest.expandedAgain), JSON.stringify(foldTest));
+
+      // 侧栏空状态：多次重绘只留 1 条，有会话后再重绘自动消失
+      const emptyTest = await ev(`(async () => {
+        const A = window.__agenthub;
+        const order = A.state.order.slice();
+        const view = A.state.view;
+        A.state.view = 'sessions';
+        A.state.order = [];
+        A.renderSidebar();
+        A.renderSidebar();
+        A.renderSidebar();
+        await new Promise(r => setTimeout(r, 80));
+        const n = document.querySelectorAll('#sidebar-list .empty-hint').length;
+        const hasBtn = !!document.querySelector('#sidebar-list .empty-hint .btn');
+        A.state.order = order;
+        A.renderSidebar();
+        await new Promise(r => setTimeout(r, 320));
+        const after = document.querySelectorAll('#sidebar-list .empty-hint').length;
+        A.state.view = view;
+        A.renderSidebar();
+        await new Promise(r => setTimeout(r, 80));
+        return { n, hasBtn, after };
+      })()`);
+      check('侧栏空状态不堆积（重绘多次只 1 条、带按钮、有会话后消失）',
+        !!(emptyTest.n === 1 && emptyTest.hasBtn && emptyTest.after === 0), JSON.stringify(emptyTest));
 
       await ev(`window.api.sessions.write(${JSON.stringify(sid)}, "echo hello_agenthub_tauri\\r")`);
       const out2 = await waitFor(async () => {
