@@ -646,3 +646,21 @@ Rust 的 `Mutex` 在持锁线程 panic 后被标记 poisoned，之后每次 `loc
   `mobile_console_url`（给二维码用）。
 - **对话 Markdown**：`markdown.js` 先整段转义再按白名单替换（代码块 / 行内代码 / 粗斜体 / 标题 /
   列表 / 引用 / http(s) 链接），不透传原始 HTML。
+
+## 11. 0.6.0 UI 质感升级（2026-12-30）
+
+- **白色滚动条的根因**：① `:root` 没有 `color-scheme: dark` → WebView2 把标准滚动条 / 下拉 / 复选框 / 日期选择器按亮色画；
+  ② `.sidebar-list { scrollbar-width: thin }` 在 Chromium 121+ 里让该元素的 `::-webkit-scrollbar-*` 失效，改走标准滚动条。
+  修法：`:root { color-scheme: dark }`；删掉 `scrollbar-width`；滚动条统一 `--scroll-thumb*` 蓝灰半透明 token（侧栏 8px、其它 10px、终端同步）。
+- **令牌（`:root`）**：表面 `--bg-0..4` 重定为偏蓝灰、拉开层级；`--hairline` / `--inner-hi`（内高光）；强调色角色表
+  `--accent / --accent-hi / --accent-pressed / --accent-bg / --accent-bg-strong / --accent-line / --accent-glow / --on-accent`；
+  `--fs-*` / `--sp-*` / `--elev-*` / `--card-shadow` / `--dur-*`；`body { font-variant-numeric: tabular-nums }`。
+- **强调色预设**：`:root[data-accent="violet"|"teal"]` 只覆盖强调色角色与 `--brand-2`；`main.js applyAccent()` 读
+  `settings.accent`（默认 blue 不写 data-accent）；设置弹窗「强调色」分段控件点选即写 `data-accent` 预览，保存后落盘。
+- **组件（theme.css 末尾「UI 质感升级（0.6.0）」段）**：标题栏 48px 玻璃 + `.tb-chip` 运行状态胶囊（`renderStatus` 更新）；
+  页签 `.seg-tabs` 分段控件；侧栏 sticky `.group-label`、`.ios-group .item` 悬停渐变 + 选中左指示条、运行点呼吸光晕、
+  `.pin-bar` 卡片化；主区径向光晕 + 卡片阴影；欢迎页 `.welcome-glow` + `.welcome-tips` + 卡片化目录；
+  `.mask` 模糊 + `.dialog` 圆角 16 顶部渐变 + 输入框统一焦点态；状态栏 chip 化。
+- **`syncList` 排序修复**：容器里的非复用节点（置顶区 `.pin-bar`、退场中的行）不参与 cursor 推进，数据项不会再插到置顶区前面。
+- **空状态**：`.empty-hint` 统一样式（居中 / 次级色 / 26px 留白 / 可放按钮）；侧栏 `sidebarEmpty()` 走 `syncList` 的 `empty` key。
+- **弹窗布局**：`.dialog` display:flex 列 + `overflow:hidden`；`h2/.sub/.foot` 不收缩；`.form` 自己滚。

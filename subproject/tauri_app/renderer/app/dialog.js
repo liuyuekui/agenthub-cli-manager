@@ -315,6 +315,8 @@ export async function showSettings({ settings = {}, providers = [], api }) {
     skipPermissions: settings.skipPermissions !== false,
     // 启动时自动恢复上次跑着的会话
     autoResume: settings.autoResume !== false,
+    // 强调色预设
+    accent: settings.accent || 'blue',
   };
 
   const mk = (key, type = 'text', placeholder = '') => {
@@ -334,6 +336,17 @@ export async function showSettings({ settings = {}, providers = [], api }) {
   autoResumeChk.addEventListener('change', () => { state.autoResume = autoResumeChk.checked; });
 
   const modelInput = mk('model', 'text', 'MiniMax-M3.1-Flash');
+
+  // 强调色预设：切换立即预览（写 data-accent），保存后记住
+  const accentSeg = seg([
+    { id: 'blue', label: '蓝（默认）' },
+    { id: 'violet', label: '紫' },
+    { id: 'teal', label: '青' },
+  ], state.accent, (v) => {
+    state.accent = v;
+    if (v === 'blue') delete document.documentElement.dataset.accent;
+    else document.documentElement.dataset.accent = v;
+  });
 
   // 从 cmd manager 导入（原位展开预览，避免嵌套弹窗）
   const importHost = h('div', { class: 'import-host' });
@@ -569,6 +582,7 @@ export async function showSettings({ settings = {}, providers = [], api }) {
   }
 
   const form = h('div', { style: { display: 'grid', gap: '14px' } },
+    field('强调色', accentSeg, '切换立即预览，保存后记住'),
     field('默认模型', modelInput, '新建会话时预填的模型；API 端点与令牌在「模型供应商」里配置'),
     field('默认思考强度', effortSel),
     field('默认跳过权限确认', h('label', { class: 'check' }, permChk, h('span', {}, '新建会话时默认勾选'))),
@@ -590,6 +604,7 @@ export async function showSettings({ settings = {}, providers = [], api }) {
     form,
     okText: '保存',
     onOk: () => ({
+      accent: state.accent,
       model: state.model,
       effort: state.effort,
       skipPermissions: state.skipPermissions,

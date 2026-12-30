@@ -66,16 +66,22 @@ export function syncList(container, items, opts = {}) {
     setTimeout(() => rec.el.remove(), 220);
   }
 
-  // 顺序：把复用的节点挪到正确位置（DOM 顺序 = 数据顺序）
+  // 顺序：把复用的节点挪到正确位置（DOM 顺序 = 数据顺序）。
+  // 容器里可能有「不属于复用表」的节点（侧栏最上面的置顶区 .pin-bar、正在退场的行）——
+  // 跳过它们，否则数据项会被插到置顶区前面，置顶区反而被挤到下面。
+  const owned = new Set();
+  for (const rec of pool.values()) owned.add(rec.el);
   let cursor = container.firstChild;
+  while (cursor && !owned.has(cursor)) cursor = cursor.nextSibling;
   for (const it of items) {
     const rec = pool.get(it.key);
     if (!rec) continue;
     if (rec.el === cursor) {
       cursor = cursor.nextSibling;
+      while (cursor && !owned.has(cursor)) cursor = cursor.nextSibling;
       continue;
     }
-    container.insertBefore(rec.el, cursor);
+    container.insertBefore(rec.el, cursor || null);
   }
 }
 

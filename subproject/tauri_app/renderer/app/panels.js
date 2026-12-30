@@ -30,12 +30,18 @@ function bindMarkdownActions(el) {
 export function renderWelcome(el, { onNew, onOpenDir, projects = [] }) {
   el.innerHTML = '';
   const wrap = h('div', { class: 'welcome' });
+  // hero 光晕（装饰，不拦点击）
+  wrap.append(h('div', { class: 'welcome-glow' }));
   wrap.append(h('div', { class: 'welcome-logo', html: icon('logo') }));
   wrap.append(h('h1', {}, 'AgentHub'));
   wrap.append(h('p', {}, '在一个窗口里并行管理多个 Claude Code / Codex 会话 —— 每个会话独立伪终端、互不干扰，附带活动时间线、对话回溯与备注。'));
   wrap.append(h('div', { class: 'welcome-actions' },
     h('button', { class: 'btn primary big', onclick: onNew }, '新建会话'),
     h('button', { class: 'btn big', onclick: onOpenDir }, '打开目录')));
+  wrap.append(h('div', { class: 'welcome-tips' },
+    h('span', {}, h('kbd', {}, 'Ctrl+K'), '命令面板'),
+    h('span', {}, h('kbd', {}, 'Ctrl+N'), '新建会话'),
+    h('span', {}, h('kbd', {}, 'Ctrl+Shift+F'), '终端搜索')));
 
   if (projects.length) {
     wrap.append(h('div', { class: 'welcome-sub' }, '最近的目录'));

@@ -1,6 +1,6 @@
 [package]
 name = "agenthub"
-version = "0.5.0"
+version = "0.6.0"
 description = "AgentHub —— 多会话 AI CLI 管理器（Tauri + Rust 后端）"
 authors = ["Administrator"]
 edition = "2021"

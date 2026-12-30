@@ -22,6 +22,7 @@
     <div class="brand"><span class="logo" id="brand-logo"></span><span>AgentHub</span><span class="sub">多会话 AI CLI 管理器</span></div>
     <div class="spacer"></div>
     <div class="actions">
+      <button class="tb-chip" id="tb-running" title="运行中的会话（点一下回到会话视图）"><span class="dot"></span><span id="tb-running-text">空闲</span></button>
       <button class="btn primary" id="btn-new"><span data-icon="plus"></span>新建会话</button>
       <button class="btn" id="btn-add-project"><span data-icon="folder"></span>打开目录</button>
       <button class="btn icon" id="btn-palette" title="命令面板 (Ctrl+K)" aria-label="命令面板"><span data-icon="search"></span></button>
@@ -62,10 +63,12 @@
     <main class="main">
       <div class="session-head" id="session-head"></div>
       <div class="tabs" id="tabs">
-        <button class="tab active" data-tab="terminal">终端</button>
-        <button class="tab" data-tab="overview">概览</button>
-        <button class="tab" data-tab="chat">对话</button>
-        <button class="tab" data-tab="notes">备注</button>
+        <div class="seg-tabs" role="tablist">
+          <button class="tab active" data-tab="terminal">终端</button>
+          <button class="tab" data-tab="overview">概览</button>
+          <button class="tab" data-tab="chat">对话</button>
+          <button class="tab" data-tab="notes">备注</button>
+        </div>
         <div class="spacer"></div>
         <button class="tab-search" id="tab-search" title="搜索终端输出 (Ctrl+Shift+F)" aria-label="搜索终端输出"><span data-icon="search"></span></button>
         <span class="pill" id="head-pill" style="display:none"><span class="dot"></span><span></span></span>

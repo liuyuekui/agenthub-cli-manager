@@ -144,6 +144,7 @@ async function init() {
   state.pins = pins || [];
   state.info = info || {};
   state.tools = state.info.tools || {};
+  applyAccent(state.settings.accent);
 
   // 终端字号：设置里的 terminalFontSize（Ctrl+滚轮 / Ctrl+± 可改，改了会存回去）
   terms.setFontSize(Number(state.settings.terminalFontSize) || 13);
@@ -216,6 +217,7 @@ function wireUi() {
   });
   $('#btn-settings').addEventListener('click', () => openSettings());
   $('#btn-palette').addEventListener('click', () => openCommandPalette());
+  $('#tb-running').addEventListener('click', () => switchView('sessions'));
 
   $$('.activity .act').forEach((btn) => {
     btn.addEventListener('click', () => switchView(btn.dataset.view));
@@ -373,6 +375,13 @@ function parentDirLabel(dir) {
 function projectName(dir) {
   const parts = String(dir || '').replace(/\\/g, '/').split('/').filter(Boolean);
   return parts.length ? parts[parts.length - 1] : (dir || '');
+}
+
+/** 应用强调色预设（blue 是默认值，不写 data-accent） */
+function applyAccent(name) {
+  const v = ['blue', 'violet', 'teal'].includes(name) ? name : 'blue';
+  if (v === 'blue') delete document.documentElement.dataset.accent;
+  else document.documentElement.dataset.accent = v;
 }
 
 /** 工作区分组键：同一个目录写成 C:\x 和 C:/x 要归到一起（小写 + `/` 分隔） */
@@ -1299,8 +1308,18 @@ function renderStatus() {
   const running = all.filter((s) => s.status === 'running').length;
   $('#sb-sessions').textContent = `${running} 运行 / ${all.length} 个会话`;
   const s = state.sessions.get(state.activeId);
+  // 没选中会话时工具 / 目录两枚 chip 直接不显示（一排「—」胶囊没意义）
+  $('#sb-tool').style.display = s ? '' : 'none';
+  $('#sb-cwd').style.display = s ? '' : 'none';
   $('#sb-tool').textContent = s ? `${s.tool}${s.model ? ' · ' + s.model : ''}` : '—';
   $('#sb-cwd').textContent = s ? s.cwd : '—';
+  // 标题栏的运行状态胶囊
+  const tb = $('#tb-running');
+  if (tb) {
+    tb.classList.toggle('on', running > 0);
+    const t = $('#tb-running-text');
+    if (t) t.textContent = running > 0 ? `${running} 运行中` : '空闲';
+  }
 
   const ime = $('#sb-ime');
   const composing = state.ime === 'composing';
@@ -1905,6 +1924,7 @@ async function openSettings() {
   state.suppliers = state.providers;
   state.settings = await api.settings.get();
   state.activeSupplierId = state.settings.activeSupplierId || (state.suppliers[0] && state.suppliers[0].id) || '';
+  applyAccent(state.settings.accent);
   toast('设置已保存');
 }
 

@@ -356,9 +356,20 @@ try {
         const rf = foot.getBoundingClientRect();
         const rd = dlgEl.getBoundingClientRect();
         const footVisible = rf.bottom <= rd.bottom + 1 && rf.top >= rd.top - 1;
+        // P1/P2：强调色预设点击即预览（写 data-accent）、分段页签、运行状态胶囊
+        const accentBefore = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim();
+        const violetBtn = [...document.querySelectorAll('#dlg-form .seg button')].find(b => b.textContent.includes('紫'));
+        if (violetBtn) violetBtn.click();
+        const accentAfter = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim();
+        const accentDs = document.documentElement.dataset.accent || '';
+        delete document.documentElement.dataset.accent;
+        const segTabs = !!document.querySelector('.tabs .seg-tabs');
+        const activeTab = document.querySelector('.tabs .tab.active');
+        const activeTabRadius = activeTab ? getComputedStyle(activeTab).borderRadius : '';
+        const tbChip = !!document.querySelector('#tb-running');
         document.querySelector('#dlg-cancel').click();
         await new Promise(r => setTimeout(r, 120));
-        return { title, maskOpen, hasMcp, hasFw, hasQr, hasOldProvider, colorScheme, sbSW, emptyHintStyled, dlgFlex, footVisible };
+        return { title, maskOpen, hasMcp, hasFw, hasQr, hasOldProvider, colorScheme, sbSW, emptyHintStyled, dlgFlex, footVisible, accentBefore, accentAfter, accentDs, segTabs, activeTabRadius, tbChip };
       })()`);
       check('设置弹窗：旧 provider 字段已移除 + MCP / 防火墙 / 二维码区就位',
         !!(setTest.title === '设置' && setTest.maskOpen && setTest.hasMcp && setTest.hasFw && setTest.hasQr && !setTest.hasOldProvider),
@@ -366,6 +377,10 @@ try {
       check('P0：深色原生控件 / 侧栏滚动条走 webkit / 空状态有样式 / 弹窗页脚固定',
         !!(setTest.colorScheme === 'dark' && setTest.sbSW !== 'thin' && setTest.emptyHintStyled && setTest.dlgFlex === 'column' && setTest.footVisible),
         JSON.stringify({ cs: setTest.colorScheme, sb: setTest.sbSW, eh: setTest.emptyHintStyled, flex: setTest.dlgFlex, foot: setTest.footVisible }));
+      check('P1/P2：强调色预设即时预览 / 分段页签 / 运行状态胶囊',
+        !!(setTest.accentBefore && setTest.accentAfter && setTest.accentBefore !== setTest.accentAfter && setTest.accentDs === 'violet'
+          && setTest.segTabs && setTest.activeTabRadius && setTest.activeTabRadius !== '0px' && setTest.tbChip),
+        JSON.stringify({ before: setTest.accentBefore, after: setTest.accentAfter, ds: setTest.accentDs, seg: setTest.segTabs, radius: setTest.activeTabRadius, chip: setTest.tbChip }));
 
       // 侧栏分组折叠（点组标题收起，再点展开）
       const foldTest = await ev(`(async () => {
@@ -383,6 +398,16 @@ try {
       })()`);
       check('侧栏分组可折叠（localStorage 记忆 + 再点展开）',
         !!(foldTest.ok && foldTest.collapsed && foldTest.storedLen > 2 && foldTest.expandedAgain), JSON.stringify(foldTest));
+
+      // 置顶区必须一直在最上面（syncList 排序要跳过不属于复用表的 .pin-bar）
+      const orderTest = await ev(`(() => {
+        const sl = document.querySelector('#sidebar-list');
+        const kids = [...sl.children];
+        const pinIdx = kids.findIndex(x => x.classList.contains('pin-bar'));
+        const grpIdx = kids.findIndex(x => x.classList.contains('group-label') || x.classList.contains('ios-group'));
+        return { hasPin: pinIdx >= 0, pinIdx, grpIdx, ok: pinIdx < 0 || grpIdx < 0 || pinIdx < grpIdx };
+      })()`);
+      check('侧栏置顶区始终在最上面（syncList 不打乱非复用节点）', orderTest.ok === true, JSON.stringify(orderTest));
 
       // 侧栏空状态：多次重绘只留 1 条，有会话后再重绘自动消失
       const emptyTest = await ev(`(async () => {
