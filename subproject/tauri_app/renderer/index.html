@@ -66,12 +66,13 @@
         <button class="tab" data-tab="overview">概览</button>
         <button class="tab" data-tab="chat">对话</button>
         <button class="tab" data-tab="notes">备注</button>
-        <button class="tab-search" id="tab-search" title="搜索终端输出 (Ctrl+Shift+F)" aria-label="搜索终端输出"><span data-icon="search"></span></button>
         <div class="spacer"></div>
+        <button class="tab-search" id="tab-search" title="搜索终端输出 (Ctrl+Shift+F)" aria-label="搜索终端输出"><span data-icon="search"></span></button>
         <span class="pill" id="head-pill" style="display:none"><span class="dot"></span><span></span></span>
       </div>
       <div class="panels">
         <div class="panel term active" data-panel="terminal">
+          <div class="approval-bar" id="approval-bar" style="display:none"></div>
           <div class="term-wrap" id="term-wrap"></div>
         </div>
         <div class="panel" data-panel="overview"><div class="ov" id="ov"></div></div>
@@ -113,6 +114,7 @@
 <script src="vendor/addon-web-links.js"></script>
 <script src="vendor/addon-unicode11.js"></script>
 <script src="vendor/addon-search.js"></script>
+<script src="vendor/qrcode.js"></script>
 <script src="tauri-api.js"></script>
 <script type="module" src="app/main.js"></script>
 </body>

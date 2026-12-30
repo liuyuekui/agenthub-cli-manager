@@ -122,6 +122,10 @@ impl Store {
                 data[key] = json!([]);
             }
         }
+        // 工作区元数据：{ "<归一化目录键>": { "alias": "...", "pinned": true } }
+        if !data.get("workspaces").map(|v| v.is_object()).unwrap_or(false) {
+            data["workspaces"] = json!({});
+        }
 
         // usage 账本
         let mut usage = data.get("usage").cloned().unwrap_or_else(|| json!({}));
@@ -349,6 +353,167 @@ impl Store {
         }
         self.persist();
         self.list_projects()
+    }
+
+    /* ---------------------------- 工作区（分组别名 / 置顶） ---------------------------- */
+
+    pub fn get_workspaces(&self) -> Value {
+        let d = lock_safe(&self.data);
+        d.get("workspaces").cloned().unwrap_or_else(|| json!({}))
+    }
+
+    /// 更新一个工作区的元数据（key = 归一化后的目录键：小写 + `/` 分隔）
+    pub fn set_workspace(&self, key: &str, patch: &Value) -> Value {
+        if key.is_empty() {
+            return self.get_workspaces();
+        }
+        {
+            let mut d = lock_safe(&self.data);
+            if !d.get("workspaces").map(|v| v.is_object()).unwrap_or(false) {
+                d["workspaces"] = json!({});
+            }
+            let mut entry = d["workspaces"].get(key).cloned().unwrap_or_else(|| json!({}));
+            if !entry.is_object() {
+                entry = json!({});
+            }
+            if let Some(alias) = patch.get("alias") {
+                let alias = alias.as_str().unwrap_or("").trim().to_string();
+                if alias.is_empty() {
+                    if let Some(obj) = entry.as_object_mut() {
+                        obj.remove("alias");
+                    }
+                } else {
+                    entry["alias"] = json!(alias);
+                }
+            }
+            if let Some(pinned) = patch.get("pinned").and_then(|v| v.as_bool()) {
+                if pinned {
+                    entry["pinned"] = json!(true);
+                } else if let Some(obj) = entry.as_object_mut() {
+                    obj.remove("pinned");
+                }
+            }
+            if entry.as_object().map(|o| o.is_empty()).unwrap_or(true) {
+                if let Some(obj) = d["workspaces"].as_object_mut() {
+                    obj.remove(key);
+                }
+            } else {
+                d["workspaces"][key] = entry;
+            }
+        }
+        self.persist();
+        self.get_workspaces()
+    }
+
+    /* ---------------------------- 定时任务 ---------------------------- */
+
+    pub fn list_schedules(&self) -> Value {
+        let d = lock_safe(&self.data);
+        Value::Array(as_array(d.get("schedules")))
+    }
+
+    /// 新增或更新一条定时任务（没有 id 就当新增）；返回更新后的完整列表
+    pub fn save_schedule(&self, sch: &Value) -> Value {
+        if !sch.is_object() {
+            return self.list_schedules();
+        }
+        {
+            let mut d = lock_safe(&self.data);
+            let mut list = as_array(d.get("schedules"));
+            let id_in = jstr(sch, "id");
+            let id = if id_in.is_empty() {
+                format!("sch_{}", uuid::Uuid::new_v4().simple())
+            } else {
+                id_in
+            };
+            // 只保留我们认识的字段，防止把迁移来的其它结构写坏
+            let mut clean = Map::new();
+            clean.insert("id".to_string(), json!(id));
+            for k in ["sessionId", "sessionName", "prompt", "rule", "enabled", "createdAt", "lastRunAt", "history"] {
+                if let Some(v) = sch.get(k) {
+                    clean.insert(k.to_string(), v.clone());
+                }
+            }
+            let mut entry = Value::Object(clean);
+            if entry.get("history").map(|h| !h.is_array()).unwrap_or(true) {
+                entry["history"] = json!([]);
+            }
+            if entry.get("enabled").and_then(|v| v.as_bool()).is_none() {
+                entry["enabled"] = json!(true);
+            }
+            if let Some(pos) = list.iter().position(|x| jstr(x, "id") == id) {
+                // 编辑时没带运行记录 / 上次执行时间 → 沿用旧的
+                if entry.get("history").and_then(|h| h.as_array()).map(|a| a.is_empty()).unwrap_or(true) {
+                    if let Some(old_hist) = list[pos].get("history") {
+                        entry["history"] = old_hist.clone();
+                    }
+                }
+                if entry.get("lastRunAt").map(|v| v.is_null()).unwrap_or(true) {
+                    if let Some(old_last) = list[pos].get("lastRunAt") {
+                        if !old_last.is_null() {
+                            entry["lastRunAt"] = old_last.clone();
+                        }
+                    }
+                }
+                if entry.get("createdAt").map(|v| v.is_null()).unwrap_or(true) {
+                    if let Some(old_created) = list[pos].get("createdAt") {
+                        entry["createdAt"] = old_created.clone();
+                    }
+                }
+                list[pos] = entry;
+            } else {
+                if entry.get("createdAt").map(|v| v.is_null()).unwrap_or(true) {
+                    entry["createdAt"] = json!(now_ms());
+                }
+                list.push(entry);
+            }
+            d["schedules"] = Value::Array(list);
+        }
+        self.persist();
+        self.list_schedules()
+    }
+
+    pub fn delete_schedule(&self, id: &str) -> Value {
+        {
+            let mut d = lock_safe(&self.data);
+            let list: Vec<Value> = as_array(d.get("schedules"))
+                .into_iter()
+                .filter(|x| jstr(x, "id") != id)
+                .collect();
+            d["schedules"] = Value::Array(list);
+        }
+        self.persist();
+        self.list_schedules()
+    }
+
+    /// 记录一次定时任务的执行结果（由 scheduler 调用）
+    pub fn touch_schedule_run(&self, id: &str, ok: bool, err: &str) {
+        {
+            let mut d = lock_safe(&self.data);
+            let mut list = as_array(d.get("schedules"));
+            if let Some(item) = list.iter_mut().find(|x| jstr(x, "id") == id) {
+                let now = now_ms();
+                item["lastRunAt"] = json!(now);
+                let mut hist = item
+                    .get("history")
+                    .and_then(|h| h.as_array())
+                    .cloned()
+                    .unwrap_or_default();
+                hist.push(json!({ "at": now, "ok": ok, "error": err }));
+                if hist.len() > 20 {
+                    let cut = hist.len() - 20;
+                    hist.drain(0..cut);
+                }
+                item["history"] = Value::Array(hist);
+                // 一次性任务跑完就自动停用
+                let is_once = jstr(item.get("rule").unwrap_or(&Value::Null), "type") == "once";
+                if is_once {
+                    item["enabled"] = json!(false);
+                }
+            }
+            d["schedules"] = Value::Array(list);
+        }
+        self.persist();
     }
 
     /* ---------------------------- 模板 ---------------------------- */

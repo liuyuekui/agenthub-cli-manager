@@ -1,4 +1,5 @@
-import { $, h, toast } from './util.js';
+import { $, h, toast, fmtAgo, fmtTs } from './util.js';
+import { renderChat } from './panels.js';
 
 /** 通用弹窗：返回 Promise<表单值|null> */
 export function openDialog({ title, sub, form, okText = '确定', onOk, danger = false, hideCancel = false }) {
@@ -487,6 +488,86 @@ export async function showSettings({ settings = {}, providers = [], api }) {
         onclick: () => window.open(localConsoleHref(), '_blank'),
       }, '在电脑上打开控制台')));
 
+  /* ---- 防火墙诊断 + 配对二维码（手机联动区底部） ---- */
+  const fwRow = h('div', { class: 'fw-row' }, h('span', { class: 'fw-text' }, '防火墙：检测中…'));
+  const qrBox = h('div', { class: 'qr-box' });
+  const refreshFirewall = async () => {
+    if (!api.mobile || !api.mobile.firewallStatus) return;
+    let st = null;
+    try { st = await api.mobile.firewallStatus(); } catch (err) { st = null; }
+    fwRow.innerHTML = '';
+    if (!st) { fwRow.append(h('span', { class: 'fw-text' }, '防火墙：检测失败')); return; }
+    if (st.status === 'na' || st.loopback) {
+      fwRow.append(
+        h('span', { class: 'fw-text warn' }, '防火墙：不适用 —— 服务只监听本机（127.0.0.1），手机连不上'),
+        h('span', { class: 'fw-hint' }, '把上面的「监听地址」改成 0.0.0.0 并保存，再打开设置就能检测 / 放行防火墙'));
+      return;
+    }
+    if (st.status === 'allowed') {
+      fwRow.append(h('span', { class: 'fw-text ok' }, '防火墙：已放行（专用网络入站）'));
+      return;
+    }
+    fwRow.append(
+      h('span', { class: 'fw-text bad' }, '防火墙：未放行（手机可能连不上）'),
+      h('button', {
+        class: 'btn',
+        onclick: async (e) => {
+          e.preventDefault();
+          const btn = e.target.closest('button');
+          if (btn) { btn.disabled = true; btn.textContent = '等待 UAC 确认…'; }
+          await api.mobile.firewallAllow().catch(() => {});
+          // UAC 确认之后规则才生效：稍等再查几次
+          setTimeout(() => refreshFirewall(), 2500);
+          setTimeout(() => refreshFirewall(), 6000);
+        },
+      }, '一键放行（需管理员）'));
+  };
+  refreshFirewall();
+  const loadQr = async () => {
+    if (!api.mobile || !api.mobile.consoleUrl) return;
+    let info = null;
+    try { info = await api.mobile.consoleUrl(); } catch (err) { info = null; }
+    qrBox.innerHTML = '';
+    const url = info && info.url;
+    if (!url) { qrBox.append(h('div', { class: 'hint' }, '拿不到控制台地址')); return; }
+    const isLoop = /\/\/(127\.0\.0\.1|localhost)[:\/]/i.test(url);
+    qrBox.append(h('div', { class: 'qr-title' }, '手机扫码打开控制台（地址里已带访问令牌）'));
+    if (isLoop) {
+      qrBox.append(h('div', { class: 'hint warn' }, '当前是本机回环地址（127.0.0.1），手机扫了也连不上：把监听地址改成 0.0.0.0 或填「手机访问地址」后保存。'));
+      qrBox.append(h('div', { class: 'qr-url' }, url));
+      return;
+    }
+    try {
+      if (typeof window.qrcode === 'function') {
+        const qr = window.qrcode(0, 'M');
+        qr.addData(url);
+        qr.make();
+        qrBox.append(h('div', { class: 'qr-svg', html: qr.createSvgTag(4, 2) }));
+      }
+    } catch (err) { /* 生成失败就只显示地址 */ }
+    qrBox.append(h('div', { class: 'qr-url' }, url));
+  };
+  loadQr();
+  mobileBlock.append(fwRow, qrBox);
+
+  /* ---- MCP 服务器（只读列出：Claude / Codex 已配置的） ---- */
+  let mcpList = [];
+  try {
+    mcpList = (api.mcp && api.mcp.list) ? ((await api.mcp.list()) || []) : [];
+  } catch (err) { mcpList = []; }
+  const mcpBox = h('div', { class: 'mcp-box' }, h('h3', { class: 'sec-h' }, 'MCP 服务器（只读）'));
+  if (!mcpList.length) {
+    mcpBox.append(h('div', { class: 'hint' }, '没有在 Claude（~/.claude.json）或 Codex（~/.codex/config.toml）里找到 MCP 服务器'));
+  } else {
+    for (const m of mcpList) {
+      const cmd = m.url ? m.url : [m.command, ...(m.args || [])].filter(Boolean).join(' ');
+      mcpBox.append(h('div', { class: 'mcp-row', title: cmd },
+        h('span', { class: 'mcp-name' }, m.name || '（未命名）'),
+        h('span', { class: 'mcp-src' }, m.source || ''),
+        h('span', { class: 'mcp-cmd' }, cmd || '（无命令）')));
+    }
+  }
+
   const form = h('div', { style: { display: 'grid', gap: '14px' } },
     field('默认模型', modelInput, '新建会话时预填的模型；API 端点与令牌在「模型供应商」里配置'),
     field('默认思考强度', effortSel),
@@ -495,6 +576,8 @@ export async function showSettings({ settings = {}, providers = [], api }) {
       '关掉的话，重开应用后要手动点一下会话才能继续'),
     h('div', { class: 'sep-line' }),
     importHost,
+    h('div', { class: 'sep-line' }),
+    mcpBox,
     h('div', { class: 'sep-line' }),
     h('div', {},
       h('h3', { class: 'sec-h' }, '手机联动'),
@@ -659,5 +742,243 @@ export async function showSupplierDialog({ supplier }) {
         companyConfigs: linesToConfigs(state.configsText),
       };
     },
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* 子代理（Claude Code 的 Task 派生）                                   */
+/* ------------------------------------------------------------------ */
+
+/** 子代理谱系列表：点一条返回该子代理（关闭弹窗时带回） */
+export async function pickSubagent({ session, subs }) {
+  let chosen = null;
+  const rows = subs.map((x) => {
+    const depth = Math.max(0, (x.spawnDepth || 1) - 1);
+    return h('button', {
+      type: 'button',
+      class: 'sub-row',
+      style: { paddingLeft: (10 + depth * 18) + 'px' },
+      onclick: () => {
+        chosen = x;
+        const ok = document.getElementById('dlg-ok');
+        if (ok) ok.click();
+      },
+    },
+      h('span', { class: 'dot ' + (x.finished ? 'exited' : 'running') }),
+      h('span', { class: 'sub-body' },
+        h('span', { class: 'sub-desc' }, x.description || x.agentType || x.id),
+        h('span', { class: 'sub-meta' },
+          [x.agentType, x.model, x.finished ? '已完成' : '运行中', x.lastActive ? fmtAgo(x.lastActive) : '']
+            .filter(Boolean).join(' · '))));
+  });
+  const form = h('div', { class: 'sub-list' }, ...rows);
+  await openDialog({
+    title: `子代理（${subs.length}）`,
+    sub: `${session.customName || session.name} · 点一条只读查看它的对话`,
+    form,
+    okText: '关闭',
+    hideCancel: true,
+    onOk: () => ({}),
+  });
+  return chosen;
+}
+
+/** 只读查看一个子代理的对话 */
+export async function showSubagentChat({ session, sub, res }) {
+  const host = h('div', { class: 'sub-chat' });
+  const form = h('div', { class: 'sub-chat-wrap' },
+    h('div', { class: 'hint' }, [sub.agentType, sub.model, sub.finished ? '已完成' : '运行中'].filter(Boolean).join(' · ')),
+    host);
+  renderChat(host, (res && res.messages) || [], res && res.error);
+  await openDialog({
+    title: sub.description || '子代理对话',
+    sub: session.customName || session.name,
+    form,
+    okText: '关闭',
+    hideCancel: true,
+    onOk: () => ({}),
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* 定时任务                                                            */
+/* ------------------------------------------------------------------ */
+
+const DAY_MS = 86400000;
+
+function schedRuleLabel(rule) {
+  const r = rule || {};
+  if (r.type === 'daily') return `每天 ${r.time || '--:--'}`;
+  if (r.type === 'interval') return `每 ${r.minutes || '?'} 分钟`;
+  if (r.type === 'once') return `一次性 ${r.at ? fmtTs(r.at) : '—'}`;
+  return '（未知规则）';
+}
+
+/** 下一次触发时间（毫秒）；已经不会再触发返回 null */
+function schedNext(rule, sch, now = Date.now()) {
+  const r = rule || {};
+  const last = sch && sch.lastRunAt ? Number(sch.lastRunAt) : 0;
+  if (r.type === 'daily') {
+    const [hh, mm] = String(r.time || '00:00').split(':').map((x) => Number(x) || 0);
+    const d = new Date(now);
+    d.setHours(hh, mm, 0, 0);
+    let t = d.getTime();
+    if (last >= t) t += DAY_MS; // 今天这次跑过了 → 明天
+    return t;
+  }
+  if (r.type === 'interval') {
+    const mins = Number(r.minutes) || 0;
+    if (!mins) return null;
+    return (last || Number((sch && sch.createdAt) || now)) + mins * 60000;
+  }
+  if (r.type === 'once') {
+    if (last) return null;
+    return Number(r.at) || null;
+  }
+  return null;
+}
+
+/** 会话的定时任务：列表 + 新建（带授权确认卡） */
+export async function showSchedules({ session, api }) {
+  let all = [];
+  try { all = (await api.schedules.list()) || []; } catch (err) { all = []; }
+  const mine = () => all.filter((x) => x && x.sessionId === session.id && x.rule && typeof x.rule === 'object');
+
+  const st = { type: 'daily', time: '08:30', minutes: 30, at: '', prompt: '' };
+  const typeSel = h('select', {},
+    h('option', { value: 'daily' }, '每天'),
+    h('option', { value: 'interval' }, '每隔 N 分钟'),
+    h('option', { value: 'once' }, '一次性'));
+  const timeInput = h('input', { type: 'time', value: st.time });
+  const minInput = h('input', { type: 'number', min: '5', step: '5', value: String(st.minutes) });
+  const atInput = h('input', { type: 'datetime-local', value: st.at });
+  const promptInput = h('textarea', { rows: '2', placeholder: '到点发进这个会话的提示词，例如：继续 / 检查一下测试还挂不挂' });
+  const ruleRow = h('div', { class: 'sched-rule-row' });
+  const authCard = h('div', { class: 'sched-auth' });
+  const listHost = h('div', { class: 'sched-list' });
+
+  const buildRule = () => {
+    if (st.type === 'daily') return { type: 'daily', time: st.time || '08:30' };
+    if (st.type === 'interval') return { type: 'interval', minutes: Math.max(5, Number(st.minutes) || 30) };
+    const t = st.at ? new Date(st.at).getTime() : 0;
+    return t ? { type: 'once', at: t } : null;
+  };
+  const updateCard = () => {
+    const rule = buildRule();
+    authCard.innerHTML = '';
+    if (!rule) { authCard.append(h('span', { class: 'hint' }, '请选择触发时间')); return; }
+    const next = schedNext(rule, { createdAt: Date.now() }, Date.now());
+    const when = next ? fmtTs(next) : '（时间已过，不会触发）';
+    authCard.append(
+      h('div', { class: 'sa-title' }, '授权确认'),
+      h('div', { class: 'sa-line' }, '将在 ', h('b', {}, when), ' 向会话 ', h('b', {}, session.customName || session.name), ' 发送：'),
+      h('pre', { class: 'sa-prompt' }, st.prompt.trim() || '（还没写提示词）'));
+  };
+  const syncRuleInputs = () => {
+    ruleRow.innerHTML = '';
+    if (st.type === 'daily') ruleRow.append(h('label', { class: 'sched-inline' }, '时间 ', timeInput));
+    else if (st.type === 'interval') ruleRow.append(h('label', { class: 'sched-inline' }, '每隔 ', minInput, ' 分钟（最小 5）'));
+    else ruleRow.append(h('label', { class: 'sched-inline' }, '时间 ', atInput));
+    updateCard();
+  };
+  typeSel.addEventListener('change', () => { st.type = typeSel.value; syncRuleInputs(); });
+  timeInput.addEventListener('input', () => { st.time = timeInput.value; updateCard(); });
+  timeInput.addEventListener('change', () => { st.time = timeInput.value; updateCard(); });
+  minInput.addEventListener('input', () => { st.minutes = Number(minInput.value) || 0; updateCard(); });
+  atInput.addEventListener('input', () => { st.at = atInput.value; updateCard(); });
+  promptInput.addEventListener('input', () => { st.prompt = promptInput.value; updateCard(); });
+
+  const drawList = () => {
+    listHost.innerHTML = '';
+    const list = mine();
+    if (!list.length) {
+      listHost.append(h('div', { class: 'hint' }, '这个会话还没有定时任务'));
+      return;
+    }
+    for (const sch of list) {
+      const enabled = sch.enabled !== false;
+      const next = enabled ? schedNext(sch.rule, sch) : null;
+      const hist = Array.isArray(sch.history) && sch.history.length ? sch.history[sch.history.length - 1] : null;
+      listHost.append(h('div', { class: 'sched-row' + (enabled ? '' : ' off') },
+        h('span', { class: 'dot ' + (enabled ? 'running' : 'exited') }),
+        h('span', { class: 'sched-main' },
+          h('span', { class: 'sched-rule' }, schedRuleLabel(sch.rule)),
+          h('span', { class: 'sched-prompt', title: sch.prompt || '' }, sch.prompt || '（空提示词）'),
+          h('span', { class: 'sched-meta' }, [
+            enabled ? (next ? '下次：' + fmtTs(next) : '不会再触发') : '已停用',
+            sch.lastRunAt ? '上次：' + fmtTs(sch.lastRunAt) + (hist ? (hist.ok ? ' ✓' : ' ✗ ' + (hist.error || '')) : '') : '',
+          ].filter(Boolean).join(' · '))),
+        h('span', { class: 'sched-actions' },
+          h('button', {
+            type: 'button',
+            class: 'btn',
+            onclick: async () => {
+              all = await api.schedules.save({ ...sch, enabled: !enabled });
+              drawList();
+            },
+          }, enabled ? '停用' : '启用'),
+          h('button', {
+            type: 'button',
+            class: 'btn danger',
+            onclick: async () => {
+              const ok = await confirmDlg({
+                title: '删除定时任务',
+                message: `删除这个定时任务？\n\n${schedRuleLabel(sch.rule)} · ${sch.prompt || ''}`,
+                okText: '删除',
+                danger: true,
+              });
+              if (!ok) return;
+              all = await api.schedules.remove(sch.id);
+              drawList();
+            },
+          }, '删除'))));
+    }
+  };
+
+  syncRuleInputs();
+  drawList();
+
+  const addBtn = h('button', {
+    type: 'button',
+    class: 'btn primary',
+    onclick: async () => {
+      const prompt = promptInput.value.trim();
+      if (!prompt) { toast('请填写提示词'); return; }
+      const rule = buildRule();
+      if (!rule) { toast('请选择触发时间'); return; }
+      if (rule.type === 'interval' && (!Number(rule.minutes) || rule.minutes < 5)) { toast('间隔至少 5 分钟'); return; }
+      all = await api.schedules.save({
+        sessionId: session.id,
+        sessionName: session.customName || session.name,
+        prompt,
+        rule,
+        enabled: true,
+      });
+      promptInput.value = '';
+      st.prompt = '';
+      updateCard();
+      drawList();
+      toast('定时任务已添加');
+    },
+  }, '添加定时任务');
+
+  const form = h('div', { class: 'sched-wrap' },
+    h('h3', { class: 'sec-h' }, '已有的定时任务'),
+    listHost,
+    h('h3', { class: 'sec-h' }, '新建定时任务'),
+    h('div', { class: 'sched-form' },
+      h('label', { class: 'sched-inline' }, '规则 ', typeSel),
+      ruleRow,
+      h('label', { class: 'sched-inline' }, '提示词 ', promptInput),
+      authCard,
+      h('div', { class: 'sched-actions' }, addBtn)));
+
+  await openDialog({
+    title: '定时任务',
+    sub: `到点自动往会话「${session.customName || session.name}」里发提示词；会话没在跑会先自动恢复`,
+    form,
+    okText: '关闭',
+    hideCancel: true,
+    onOk: () => ({}),
   });
 }

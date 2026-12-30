@@ -184,6 +184,8 @@ pub struct BuildSession<'a> {
     pub skip_permissions: bool,
     pub cli_session_id: &'a str,
     pub resume_id: &'a str,
+    /// 分叉：配合 resume_id 使用（Claude 的 --fork-session，新会话继承历史但不影响原会话）
+    pub fork: bool,
     pub settings_path: &'a str,
     pub supplier: Option<&'a Value>,
     pub mcp_extra_args: &'a [String],
@@ -253,6 +255,9 @@ pub fn build_command(session: &BuildSession, agents: &[Value]) -> LaunchSpec {
             if !session.resume_id.is_empty() {
                 args.push("--resume".into());
                 args.push(session.resume_id.to_string());
+                if session.fork {
+                    args.push("--fork-session".into());
+                }
             } else if !session.cli_session_id.is_empty() {
                 args.push("--session-id".into());
                 args.push(session.cli_session_id.to_string());

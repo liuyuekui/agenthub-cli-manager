@@ -7,6 +7,7 @@ mod migrate;
 mod notify;
 mod quota;
 mod remote;
+mod scheduler;
 mod sessions;
 mod store;
 mod suppliers;
@@ -252,6 +253,301 @@ async fn sessions_history(req: Value) -> Value {
     .unwrap_or_else(|_| json!({ "messages": [], "error": "读取对话失败" }))
 }
 
+/* ------------------------------------------------------------------ */
+/* 0.5.0：子代理 / 分叉 / 工作区 / MCP / 定时任务 / 手机辅助            */
+/* ------------------------------------------------------------------ */
+
+/// 列出某个 Claude 会话派生的子代理（读 ~/.claude/projects/.../<session>/subagents）
+#[tauri::command]
+fn sessions_subagents(state: State<'_, AppState>, req: Value) -> Value {
+    let id = jstr(&req, "id");
+    let (cwd, cli_id, tool) = {
+        let m = lock_safe(&state.manager);
+        let views = m.list();
+        let list = as_array(Some(&views));
+        match list.iter().find(|x| jstr(x, "id") == id) {
+            Some(v) => (jstr(v, "cwd"), jstr(v, "cliSessionId"), jstr(v, "tool")),
+            None => return json!([]),
+        }
+    };
+    if tool != "claude" || cli_id.is_empty() {
+        return json!([]);
+    }
+    history::list_subagents(&cwd, &cli_id)
+}
+
+/// 只读查看某个子代理的对话
+#[tauri::command]
+async fn sessions_subagent_chat(req: Value) -> Value {
+    tauri::async_runtime::spawn_blocking(move || {
+        let cwd = jstr(&req, "cwd");
+        let cli_id = jstr(&req, "cliSessionId");
+        let agent_id = jstr(&req, "agentId");
+        let limit = req.get("limit").and_then(|v| v.as_u64()).unwrap_or(200) as usize;
+        history::read_subagent_chat(&cwd, &cli_id, &agent_id, if limit == 0 { 200 } else { limit })
+    })
+    .await
+    .unwrap_or_else(|_| json!({ "messages": [], "error": "读取子代理对话失败" }))
+}
+
+/// 从此会话分叉（Claude：--resume <id> --fork-session，新会话继承历史，原会话不受影响）
+#[tauri::command]
+fn sessions_fork(state: State<'_, AppState>, req: Value) -> Result<Value, String> {
+    let id = jstr(&req, "id");
+    let info = {
+        let m = lock_safe(&state.manager);
+        let views = m.list();
+        let list = as_array(Some(&views));
+        list.iter().find(|x| jstr(x, "id") == id).cloned()
+    };
+    let Some(v) = info else {
+        return Err("会话不存在".to_string());
+    };
+    let tool = jstr(&v, "tool");
+    let cli_id = jstr(&v, "cliSessionId");
+    if tool != "claude" {
+        return Err("目前只支持 Claude Code 会话分叉".to_string());
+    }
+    if cli_id.is_empty() {
+        return Err("这个会话还没有对话记录，无法分叉".to_string());
+    }
+    let base_name = {
+        let c = jstr(&v, "customName");
+        if c.is_empty() { jstr(&v, "name") } else { c }
+    };
+    let payload = json!({
+        "cwd": jstr(&v, "cwd"),
+        "tool": "claude",
+        "supplierId": jstr(&v, "supplierId"),
+        "model": jstr(&v, "model"),
+        "effort": jstr(&v, "effort"),
+        "name": format!("{} · 分叉", base_name),
+        "resumeId": cli_id,
+        "forkSession": true
+    });
+    let mut m = lock_safe(&state.manager);
+    m.start(&payload)
+}
+
+#[tauri::command]
+fn workspaces_get(state: State<'_, AppState>) -> Value {
+    state.store.get_workspaces()
+}
+
+#[tauri::command]
+fn workspace_set(state: State<'_, AppState>, req: Value) -> Value {
+    let key = jstr(&req, "key");
+    state.store.set_workspace(&key, &req)
+}
+
+fn mcp_entry(name: &str, source: &str, cfg: &Value) -> Value {
+    let command = jstr(cfg, "command");
+    let url = jstr(cfg, "url");
+    let mut args: Vec<String> = Vec::new();
+    if let Some(a) = cfg.get("args").and_then(|x| x.as_array()) {
+        for v in a {
+            if let Some(s) = v.as_str() {
+                args.push(s.to_string());
+            }
+        }
+    }
+    json!({ "name": name, "source": source, "command": command, "args": args, "url": url })
+}
+
+/// 极简解析 ~/.codex/config.toml 里的 [mcp_servers.<name>]（只读展示用）
+fn parse_codex_mcp(raw: &str) -> Vec<Value> {
+    let mut out: Vec<Value> = Vec::new();
+    let mut cur: Option<(String, Map<String, Value>)> = None;
+    fn flush(out: &mut Vec<Value>, cur: &mut Option<(String, Map<String, Value>)>) {
+        if let Some((name, m)) = cur.take() {
+            let command = m.get("command").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let url = m.get("url").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let args = m.get("args").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+            out.push(json!({
+                "name": name, "source": "Codex · config.toml",
+                "command": command, "args": args, "url": url
+            }));
+        }
+    }
+    for line in raw.lines() {
+        let t = line.trim();
+        if t.is_empty() || t.starts_with('#') {
+            continue;
+        }
+        if t.starts_with('[') {
+            flush(&mut out, &mut cur);
+            let inner = t.trim_start_matches('[').trim_end_matches(']').trim();
+            let mut parts = inner.split('.');
+            let head = parts.next().unwrap_or("");
+            let name = parts.next().unwrap_or("");
+            let rest = parts.next().unwrap_or("");
+            if head == "mcp_servers" && !name.is_empty() && rest.is_empty() {
+                cur = Some((name.trim_matches('"').to_string(), Map::new()));
+            }
+            continue;
+        }
+        let Some((_, m)) = cur.as_mut() else { continue };
+        let Some((k, v)) = t.split_once('=') else { continue };
+        let k = k.trim();
+        let v = v.trim();
+        if k == "command" || k == "url" {
+            m.insert(k.to_string(), json!(v.trim_matches('"').to_string()));
+        } else if k == "args" {
+            let inner = v.trim_start_matches('[').trim_end_matches(']');
+            let arr: Vec<Value> = inner
+                .split(',')
+                .map(|s| s.trim().trim_matches('"').to_string())
+                .filter(|s| !s.is_empty())
+                .map(|s| json!(s))
+                .collect();
+            m.insert("args".into(), Value::Array(arr));
+        }
+    }
+    flush(&mut out, &mut cur);
+    out
+}
+
+/// 只读列出 Claude / Codex 已配置的 MCP 服务器（不改任何用户配置文件）
+#[tauri::command]
+fn mcp_list(_state: State<'_, AppState>) -> Value {
+    let mut out: Vec<Value> = Vec::new();
+    let home = home_dir();
+    if let Ok(raw) = std::fs::read_to_string(home.join(".claude.json")) {
+        if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+            if let Some(map) = v.get("mcpServers").and_then(|m| m.as_object()) {
+                for (name, cfg) in map {
+                    out.push(mcp_entry(name, "Claude · 全局", cfg));
+                }
+            }
+            if let Some(projs) = v.get("projects").and_then(|p| p.as_object()) {
+                for (proj, pv) in projs {
+                    if let Some(map) = pv.get("mcpServers").and_then(|m| m.as_object()) {
+                        for (name, cfg) in map {
+                            out.push(mcp_entry(name, &format!("Claude · {}", proj), cfg));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if let Ok(raw) = std::fs::read_to_string(home.join(".codex").join("config.toml")) {
+        out.extend(parse_codex_mcp(&raw));
+    }
+    Value::Array(out)
+}
+
+#[tauri::command]
+fn schedules_list(state: State<'_, AppState>) -> Value {
+    state.store.list_schedules()
+}
+
+#[tauri::command]
+fn schedules_save(state: State<'_, AppState>, req: Value) -> Value {
+    state.store.save_schedule(&req)
+}
+
+#[tauri::command]
+fn schedules_delete(state: State<'_, AppState>, req: Value) -> Value {
+    let id = jstr(&req, "id");
+    state.store.delete_schedule(&id)
+}
+
+fn firewall_ps_status(exe: &str) -> &'static str {
+    let esc = exe.replace('\'', "''");
+    let script = format!(
+        "$prog='{}'; $hit = Get-NetFirewallApplicationFilter -ErrorAction SilentlyContinue | Where-Object {{ $_.Program -and $_.Program.ToLower() -eq $prog.ToLower() }} | Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object {{ $_.Direction -eq 'Inbound' -and $_.Action -eq 'Allow' -and $_.Enabled -eq 'True' }}; if ($hit) {{ 'allowed' }} else {{ 'missing' }}",
+        esc
+    );
+    match std::process::Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .output()
+    {
+        Ok(o) => {
+            let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
+            if s == "allowed" { "allowed" } else { "missing" }
+        }
+        Err(_) => "unknown",
+    }
+}
+
+/// 手机服务的防火墙状态：allowed / missing / na（只监听本机时）
+#[tauri::command]
+async fn mobile_firewall_status(state: State<'_, AppState>) -> Result<Value, String> {
+    let settings = state.store.get_settings();
+    let cfg = settings.get("mobile").cloned().unwrap_or_else(|| json!({}));
+    let host = jstr_or(&cfg, "host", "127.0.0.1");
+    let port = cfg.get("port").and_then(|v| v.as_u64()).unwrap_or(8777) as u16;
+    let loopback = host.is_empty()
+        || host == "127.0.0.1"
+        || host.eq_ignore_ascii_case("localhost")
+        || host == "::1";
+    let exe = std::env::current_exe()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_default();
+    if loopback {
+        return Ok(json!({
+            "ok": true, "status": "na", "loopback": true,
+            "port": port, "host": host, "exe": exe
+        }));
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        json!({
+            "ok": true,
+            "status": firewall_ps_status(&exe),
+            "loopback": false,
+            "port": port,
+            "host": host,
+            "exe": exe
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+/// 一键放行：弹 UAC，用管理员权限让 netsh 给当前 exe 加入站规则（专用网络）
+#[tauri::command]
+async fn mobile_firewall_allow(_state: State<'_, AppState>) -> Result<Value, String> {
+    let exe = std::env::current_exe()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let port = {
+        let settings = _state.store.get_settings();
+        settings
+            .get("mobile")
+            .and_then(|m| m.get("port"))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(8777)
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let safe_exe = exe.replace('"', "");
+        let rule = format!(
+            "advfirewall firewall add rule name=\"AgentHub Mobile Console\" dir=in action=allow program=\"{}\" protocol=TCP localport={} profile=private enable=yes",
+            safe_exe, port
+        );
+        let script = format!(
+            "Start-Process -FilePath 'netsh.exe' -Verb RunAs -WindowStyle Hidden -ArgumentList '{}'",
+            rule.replace('\'', "''")
+        );
+        match std::process::Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+            .output()
+        {
+            Ok(_) => json!({ "ok": true }),
+            Err(err) => json!({ "ok": false, "error": format!("启动 PowerShell 失败：{err}") }),
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+/// 控制台地址（含令牌），给设置里的配对二维码用
+#[tauri::command]
+fn mobile_console_url(state: State<'_, AppState>) -> Value {
+    let settings = state.store.get_settings();
+    let running = lock_safe(&state.remote_ctx).is_some();
+    json!({ "url": remote::console_url_for(&settings), "running": running })
+}
+
 #[tauri::command]
 fn sessions_open_console(req: Value) -> Value {
     let url = req.as_str().unwrap_or("");
@@ -278,6 +574,7 @@ fn sessions_open_external(state: State<'_, AppState>, req: Value) -> Value {
             skip_permissions: true,
             cli_session_id: &cli_session_id,
             resume_id: &resume_id,
+            fork: false,
             settings_path: "",
             supplier: None,
             mcp_extra_args: &[],
@@ -333,9 +630,15 @@ fn shell_open_path(req: Value) -> Value {
 fn shell_show_item(req: Value) -> Value {
     let p = req.as_str().unwrap_or("");
     if !p.is_empty() {
-        let _ = std::process::Command::new("explorer.exe")
-            .arg(format!("/select,{}", p))
-            .spawn();
+        let path = std::path::Path::new(p);
+        if path.exists() {
+            let _ = std::process::Command::new("explorer.exe")
+                .arg(format!("/select,{}", p))
+                .spawn();
+        } else if let Some(parent) = path.parent() {
+            // 文件已被删除 / 移走：退而求其次，打开它所在的目录
+            let _ = open::that(parent);
+        }
     }
     Value::Null
 }
@@ -965,6 +1268,12 @@ fn main() {
             start_remote(&state);
             app.manage(state);
 
+            // 定时任务：每 30 秒扫一遍到期的 schedules
+            scheduler::spawn(
+                app.state::<AppState>().store.clone(),
+                app.state::<AppState>().manager.clone(),
+            );
+
             // 开发用：AGENTHUB_AUTOSTART="目录|工具" 启动时自动开一个会话
             if let Ok(spec) = std::env::var("AGENTHUB_AUTOSTART") {
                 if !spec.is_empty() {
@@ -1008,6 +1317,18 @@ fn main() {
             sessions_set_model,
             sessions_history,
             sessions_export,
+            sessions_subagents,
+            sessions_subagent_chat,
+            sessions_fork,
+            workspaces_get,
+            workspace_set,
+            mcp_list,
+            schedules_list,
+            schedules_save,
+            schedules_delete,
+            mobile_firewall_status,
+            mobile_firewall_allow,
+            mobile_console_url,
             sessions_open_console,
             sessions_open_external,
             dialog_pick_dir,

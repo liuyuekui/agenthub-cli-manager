@@ -1861,3 +1861,115 @@ body.resizing { cursor: col-resize; user-select: none; }
   white-space: pre;
 }
 .md a { color: var(--accent-hi); text-decoration: underline; text-underline-offset: 2px; word-break: break-all; }
+
+/* ---- 子代理胶囊（会话头） ---- */
+.subagent-pill {
+  display: inline-flex; align-items: center; gap: 6px;
+  height: 24px; padding: 0 9px;
+  border: 1px solid var(--line-2); border-radius: 999px;
+  background: var(--bg-2); color: var(--fg-1);
+  font-size: 11.5px; cursor: pointer;
+  transition: background .14s var(--ease), border-color .14s var(--ease);
+}
+.subagent-pill:hover { background: var(--bg-3); color: var(--fg-0); }
+.subagent-pill .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--fg-3); }
+.subagent-pill .dot.running { background: var(--accent); animation: breathe 1.4s infinite; }
+.subagent-pill.breathing { border-color: var(--accent-line); }
+
+/* ---- 待审批提示条（浮在终端页签顶部，不挤占终端尺寸） ---- */
+.approval-bar {
+  position: absolute; top: 0; left: 0; right: 0; z-index: 6;
+  display: flex; align-items: center; gap: 10px;
+  padding: 8px 12px;
+  background: rgba(36, 31, 16, .92);
+  border-bottom: 1px solid rgba(210, 153, 34, .45);
+  backdrop-filter: blur(8px);
+  color: var(--fg-0); font-size: 12.5px;
+  animation: row-in .2s var(--ease-ios);
+}
+.approval-bar .ap-dot { width: 7px; height: 7px; border-radius: 50%; background: #e3b341; animation: breathe 1.4s infinite; flex: 0 0 auto; }
+.approval-bar .ap-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.approval-bar .spacer { flex: 1; }
+.approval-bar .btn { height: 26px; padding: 0 12px; font-size: 12px; }
+
+/* ---- 概览：上下文用量 / 改动文件 ---- */
+.ctx-box { margin-top: 14px; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg-1); }
+.ctx-line { display: flex; align-items: baseline; gap: 10px; font-size: 12.5px; }
+.ctx-label { color: var(--fg-2); }
+.ctx-val { color: var(--fg-0); font-family: var(--mono); font-size: 12px; }
+.ctx-pct { margin-left: auto; font-weight: 600; color: var(--fg-1); font-family: var(--mono); }
+.ctx-pct.warn { color: #e3b341; }
+.ctx-pct.crit { color: var(--err); }
+.ctx-bar { margin-top: 8px; height: 6px; border-radius: 999px; background: var(--bg-3); overflow: hidden; }
+.ctx-fill { height: 100%; border-radius: 999px; background: var(--accent); transition: width .4s var(--ease-ios); }
+.ctx-fill.warn { background: #e3b341; }
+.ctx-fill.crit { background: var(--err); }
+.ctx-box .hint { margin-top: 8px; }
+.chg-list { display: grid; gap: 2px; margin-top: 4px; }
+.chg-row {
+  display: flex; align-items: center; gap: 8px;
+  width: 100%; padding: 6px 10px;
+  border: 0; border-radius: 7px; background: transparent;
+  color: var(--fg-1); font-family: var(--mono); font-size: 12px;
+  text-align: left; cursor: pointer;
+}
+.chg-row:hover { background: var(--bg-3); color: var(--fg-0); }
+.chg-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chg-n { flex: 0 0 auto; color: var(--fg-3); font-size: 11px; }
+
+/* ---- 设置：防火墙 / 二维码 / MCP ---- */
+.fw-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; padding: 9px 12px; border: 1px solid var(--line); border-radius: var(--radius-s); background: var(--bg-1); font-size: 12.5px; }
+.fw-text.ok { color: #7ee787; }
+.fw-text.warn { color: #e3b341; }
+.fw-text.bad { color: #ff7b72; }
+.fw-hint { flex-basis: 100%; color: var(--fg-3); font-size: 11.5px; line-height: 1.6; }
+.qr-box { display: grid; gap: 6px; justify-items: start; margin-top: 12px; padding: 12px; border: 1px solid var(--line); border-radius: var(--radius-s); background: var(--bg-1); }
+.qr-title { font-size: 12px; color: var(--fg-2); }
+.qr-svg { padding: 6px; background: #fff; border-radius: 8px; line-height: 0; }
+.qr-svg svg { display: block; width: 168px; height: 168px; }
+.qr-url { font-family: var(--mono); font-size: 11px; color: var(--fg-2); word-break: break-all; user-select: text; }
+.hint.warn { color: #e3b341; }
+.mcp-box { display: grid; gap: 6px; }
+.mcp-row { display: grid; grid-template-columns: auto 1fr; column-gap: 10px; row-gap: 2px; padding: 7px 10px; border: 1px solid var(--line); border-radius: var(--radius-s); background: var(--bg-1); font-size: 12px; }
+.mcp-name { font-weight: 600; color: var(--fg-0); }
+.mcp-src { color: var(--fg-3); font-size: 11px; justify-self: end; }
+.mcp-cmd { grid-column: 1 / -1; font-family: var(--mono); font-size: 11px; color: var(--fg-2); word-break: break-all; }
+
+/* ---- 子代理弹窗 ---- */
+.sub-list { display: grid; gap: 4px; max-height: 52vh; overflow: auto; }
+.sub-row { display: flex; align-items: center; gap: 9px; width: 100%; padding: 8px 10px; border: 0; border-radius: 8px; background: transparent; color: var(--fg-1); text-align: left; cursor: pointer; }
+.sub-row:hover { background: var(--bg-3); }
+.sub-row .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--fg-3); flex: 0 0 auto; }
+.sub-row .dot.running { background: var(--accent); animation: breathe 1.4s infinite; }
+.sub-body { display: grid; gap: 2px; min-width: 0; }
+.sub-desc { font-size: 12.5px; color: var(--fg-0); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sub-meta { font-size: 11px; color: var(--fg-3); }
+.sub-chat { max-height: 52vh; overflow: auto; padding: 8px 2px; }
+.sub-chat .msg .text { font-size: 12px; }
+
+/* ---- 定时任务弹窗 ---- */
+.sched-wrap { display: grid; gap: 10px; }
+.sched-list { display: grid; gap: 6px; }
+.sched-row { display: flex; align-items: flex-start; gap: 9px; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius-s); background: var(--bg-1); }
+.sched-row.off { opacity: .65; }
+.sched-row .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--fg-3); margin-top: 5px; flex: 0 0 auto; }
+.sched-row .dot.running { background: var(--ok); }
+.sched-main { display: grid; gap: 2px; min-width: 0; flex: 1; }
+.sched-rule { font-size: 12.5px; color: var(--fg-0); font-weight: 600; }
+.sched-prompt { font-size: 12px; color: var(--fg-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sched-meta { font-size: 11px; color: var(--fg-3); }
+.sched-actions { display: flex; gap: 6px; flex: 0 0 auto; align-items: center; }
+.sched-form { display: grid; gap: 10px; }
+.sched-inline { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--fg-1); flex-wrap: wrap; }
+.sched-inline select, .sched-inline input, .sched-form textarea {
+  height: 30px; padding: 0 8px; border: 1px solid var(--line-2); border-radius: var(--radius-s);
+  background: var(--bg-1); color: var(--fg-0); outline: none; font-size: 12.5px;
+}
+.sched-form textarea { height: auto; min-height: 56px; padding: 7px 9px; resize: vertical; width: 100%; font-family: var(--font); }
+.sched-auth { display: grid; gap: 4px; padding: 10px 12px; border: 1px solid var(--accent-line); border-radius: var(--radius-s); background: var(--accent-bg); font-size: 12px; color: var(--fg-1); }
+.sa-title { font-weight: 600; color: var(--accent-hi); font-size: 11.5px; letter-spacing: .4px; }
+.sa-line b { color: var(--fg-0); }
+.sa-prompt { margin: 4px 0 0; padding: 6px 8px; border-radius: 6px; background: rgba(0, 0, 0, .25); font-family: var(--mono); font-size: 11.5px; white-space: pre-wrap; word-break: break-word; color: var(--fg-0); }
+
+/* ---- 工作区置顶星标 ---- */
+.group-label .gl-pin { flex: 0 0 auto; color: #e3b341; font-size: 10px; }

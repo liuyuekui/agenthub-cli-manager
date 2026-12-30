@@ -15,7 +15,7 @@ header .sp{flex:1}
 button{font:inherit;color:var(--fg);background:#1b2130;border:1px solid var(--line);border-radius:8px;padding:7px 12px;cursor:pointer}
 button:active{transform:translateY(1px)}
 button.p{background:var(--acc);border-color:transparent;color:#fff}
-main{padding:12px 14px 96px;max-width:760px;margin:0 auto}
+main{padding:12px 14px 178px;max-width:760px;margin:0 auto}
 .card{border:1px solid var(--line);border-radius:12px;background:var(--panel);padding:12px 13px;margin-bottom:10px}
 .card.on{border-color:rgba(79,140,255,.55)}
 .card h3{margin:0 0 4px;font-size:14px;display:flex;align-items:center;gap:7px}
@@ -35,11 +35,34 @@ main{padding:12px 14px 96px;max-width:760px;margin:0 auto}
 .quick button{padding:5px 10px;font-size:12px;background:#181e2a}
 .quick button.go{background:#1f3a63;color:#9ecbff;border:1px solid #2f5c96}
 .quick button.go:disabled{opacity:.6}
+.card.pending{border-color:rgba(227,179,65,.7)}
+.pending-box{margin-top:8px;padding:8px 10px;border:1px solid rgba(227,179,65,.5);border-radius:9px;background:rgba(227,179,65,.1);font-size:12.5px;word-break:break-word}
+.pending-box b{color:#f0c36d}
+.pending-box .row{display:flex;gap:6px;margin-top:7px}
+.pending-box .row button{flex:1;padding:8px 10px}
+.pending-box .ok{background:rgba(63,185,80,.18);border-color:rgba(63,185,80,.45);color:#7ee787}
+.pending-box .no{background:rgba(248,81,73,.14);border-color:rgba(248,81,73,.45);color:#ff7b72}
+.keys{position:fixed;left:0;right:0;bottom:calc(57px + env(safe-area-inset-bottom));display:flex;gap:6px;flex-wrap:wrap;justify-content:center;
+  padding:8px 10px 0;background:rgba(10,12,17,.94);border-top:1px solid var(--line);backdrop-filter:blur(8px)}
+.keys button{padding:6px 10px;min-width:44px;font-size:12.5px;background:#161c28}
+.keys button.ok{background:rgba(63,185,80,.18);border-color:rgba(63,185,80,.45);color:#7ee787}
+.keys button.no{background:rgba(248,81,73,.14);border-color:rgba(248,81,73,.45);color:#ff7b72}
+.keys button:disabled{opacity:.35}
 </style>
 </head>
 <body>
 <header><span class="dot" id="live"></span><b>AgentHub</b><span class="sp"></span><button onclick="refresh()">刷新</button></header>
 <main id="list"><div class="hint">加载中…</div></main>
+<div class="keys" id="keys">
+  <button onclick="sendKey('esc')">Esc</button>
+  <button onclick="sendKey('ctrl-c')">^C</button>
+  <button onclick="sendKey('tab')">Tab</button>
+  <button onclick="sendKey('up')">↑</button>
+  <button onclick="sendKey('down')">↓</button>
+  <button onclick="sendKey('enter')">Enter</button>
+  <button class="ok" onclick="sendKey('allow')">允许</button>
+  <button class="no" onclick="sendKey('deny')">拒绝</button>
+</div>
 <div class="bar">
   <input id="cmd" placeholder="发命令：状态 / 继续 / 选 2 / 停止 / 新建 D:\xxx" autocomplete="off">
   <button class="p" onclick="send()">发送</button>
@@ -47,6 +70,36 @@ main{padding:12px 14px 96px;max-width:760px;margin:0 auto}
 <script>
 let cur = null, timer = null, es = null;
 const $ = (s) => document.querySelector(s);
+/* 推送深链接：?session=s_xxx → 直接定位到这个会话 */
+const LINK_SESSION = new URLSearchParams(location.search).get('session') || '';
+let linkScrolled = false;
+function esc(v) {
+  return String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+/* 按键行发的是原始字节：允许 = Enter（默认高亮 Yes），拒绝 = Esc（No） */
+const KEY_BYTES = {
+  'esc': '\u001b', 'ctrl-c': '\u0003', 'tab': '\t', 'up': '\u001b[A', 'down': '\u001b[B',
+  'enter': '\r', 'allow': '\r', 'deny': '\u001b',
+};
+function newRequestId() {
+  try { return (typeof crypto !== 'undefined' && crypto.randomUUID) ? crypto.randomUUID() : ('r' + Date.now() + Math.random().toString(16).slice(2)); }
+  catch (e) { return 'r' + Date.now() + Math.random().toString(16).slice(2); }
+}
+/* 写一段原始文本（enter=false 时按原样字节写入）；带 requestId 幂等，重试不会写两遍 */
+async function postInput(id, text, enter = true) {
+  const requestId = newRequestId();
+  const body = JSON.stringify({ text, enter, requestId });
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const r = await apiFetch('/api/sessions/' + id + '/input', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body,
+      });
+      if (r.ok) return await r.json().catch(() => ({ ok: true }));
+    } catch (e) { /* 网络抖一下：用同一个 requestId 重试 */ }
+    await new Promise((res) => setTimeout(res, 350));
+  }
+  return { ok: false };
+}
 
 /* 访问令牌：优先从 URL ?token= 拿（通知里的链接/设置里的地址都带着），
    没有就沿用 sessionStorage 里的，再没有就弹窗问用户。 */
@@ -94,25 +147,45 @@ async function refresh() {
   }
   const list = r.sessions || [];
   if (!list.length) { $('#list').innerHTML = '<div class="hint">还没有会话</div>'; return; }
+  // 深链接优先：?session=xxx 存在就选中它
+  if (LINK_SESSION && list.some((s) => s.id === LINK_SESSION)) cur = LINK_SESSION;
+  else if (!cur || !list.some((s) => s.id === cur)) cur = list[list.length - 1].id;
   $('#list').innerHTML = list.map(s => `
-    <div class="card ${cur === s.id ? 'on' : ''}" data-id="${s.id}">
+    <div class="card ${cur === s.id ? 'on' : ''}${s.pendingApproval ? ' pending' : ''}" data-id="${esc(s.id)}" onclick="pick('${esc(s.id)}')">
       <h3><span class="tag ${s.status === 'running' ? 'run' : ''}">${s.status === 'running' ? '运行中' : '已退出'}</span>
-        ${s.name}<span class="tag">${s.supplier || s.tool}</span></h3>
-      <div class="meta">${s.model || ''} · ${s.cwd}</div>
-      <div class="out" id="o-${s.id}"></div>
+        ${esc(s.name)}<span class="tag">${esc(s.supplier || s.tool)}</span></h3>
+      <div class="meta">${esc(s.model || '')} · ${esc(s.cwd)}</div>
+      ${s.pendingApproval ? `<div class="pending-box"><b>需要批准：${esc(s.pendingApproval.tool || '工具')}</b>${s.pendingApproval.summary ? ' · ' + esc(s.pendingApproval.summary) : ''}
+        <div class="row">
+          <button class="ok" onclick="event.stopPropagation();sendKeyFor('${esc(s.id)}','allow')">允许</button>
+          <button class="no" onclick="event.stopPropagation();sendKeyFor('${esc(s.id)}','deny')">拒绝</button>
+        </div></div>` : ''}
+      <div class="out" id="o-${esc(s.id)}"></div>
       <div class="quick">
-        <button onclick="sendTo('${s.id}','1')">1</button>
-        <button onclick="sendTo('${s.id}','2')">2</button>
-        <button onclick="sendTo('${s.id}','3')">3</button>
-        <button onclick="sendTo('${s.id}','y')">同意</button>
-        <button onclick="sendTo('${s.id}','n')">拒绝</button>
-        <button onclick="sendTo('${s.id}','\u0003')">中断</button>
-        <button onclick="stop('${s.id}')">停止</button>
+        <button onclick="sendTo('${esc(s.id)}','1')">1</button>
+        <button onclick="sendTo('${esc(s.id)}','2')">2</button>
+        <button onclick="sendTo('${esc(s.id)}','3')">3</button>
+        <button onclick="sendTo('${esc(s.id)}','y')">同意</button>
+        <button onclick="sendTo('${esc(s.id)}','n')">拒绝</button>
+        <button onclick="sendTo('${esc(s.id)}','\u0003')">中断</button>
+        <button onclick="stop('${esc(s.id)}')">停止</button>
         ${s.status === 'running' ? '' : '<button class="go" onclick="resumeSession(\'' + s.id + '\')">▶ 继续</button>'}
       </div>
     </div>`).join('');
   for (const s of list) await loadOut(s.id);
-  if (list.length && !cur) cur = list[list.length - 1].id;
+  // 按键行只对运行中的当前会话可用
+  const curS = list.find((s) => s.id === cur);
+  document.querySelectorAll('#keys button').forEach((b) => { b.disabled = !curS || curS.status !== 'running'; });
+  // 深链接：第一次渲染后把目标会话滚到中间
+  if (LINK_SESSION && !linkScrolled) {
+    const card = document.querySelector('.card[data-id="' + LINK_SESSION + '"]');
+    if (card) { card.scrollIntoView({ block: 'center' }); linkScrolled = true; }
+  }
+}
+
+function pick(id) {
+  cur = id;
+  document.querySelectorAll('.card').forEach((c) => c.classList.toggle('on', c.dataset.id === id));
 }
 
 async function loadOut(id) {
@@ -123,11 +196,24 @@ async function loadOut(id) {
 }
 
 async function sendTo(id, text) {
-  await apiFetch('/api/sessions/' + id + '/input', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ text })
-  });
+  cur = id;
+  await postInput(id, text, true);
   setTimeout(() => loadOut(id), 400);
+}
+
+/** 按键行：向当前会话写原始按键字节（不自动回车） */
+async function sendKey(name) {
+  if (!cur) return;
+  await sendKeyFor(cur, name);
+  setTimeout(() => loadOut(cur), 300);
+}
+
+/** 向指定会话写原始按键字节（允许 / 拒绝 / Esc / ^C …） */
+async function sendKeyFor(id, name) {
+  const text = KEY_BYTES[name];
+  if (text == null) return;
+  await postInput(id, text, false);
+  setTimeout(refresh, 500);
 }
 
 async function stop(id) {

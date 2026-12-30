@@ -67,7 +67,31 @@
       export: (payload) => invoke('sessions_export', payload || {}),
       openExternal: (session) => invoke('sessions_open_external', session),
       openConsole: (url) => invoke('sessions_open_console', url),
+      subagents: (id) => invoke('sessions_subagents', { id }),
+      subagentChat: (payload) => invoke('sessions_subagent_chat', payload || {}),
+      fork: (id) => invoke('sessions_fork', { id }),
       onEvent: (cb) => listen('session:event', cb),
+    },
+
+    workspaces: {
+      get: () => invoke('workspaces_get', null),
+      set: (payload) => invoke('workspace_set', payload || {}),
+    },
+
+    mcp: {
+      list: () => invoke('mcp_list', null),
+    },
+
+    schedules: {
+      list: () => invoke('schedules_list', null),
+      save: (payload) => invoke('schedules_save', payload || {}),
+      remove: (id) => invoke('schedules_delete', { id }),
+    },
+
+    mobile: {
+      firewallStatus: () => invoke('mobile_firewall_status', null),
+      firewallAllow: () => invoke('mobile_firewall_allow', null),
+      consoleUrl: () => invoke('mobile_console_url', null),
     },
 
     dialog: {

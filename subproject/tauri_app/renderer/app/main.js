@@ -3,7 +3,7 @@ import { fmtNum } from './format.js';
 import { TerminalManager } from './terminal.js';
 import { renderTimeline } from './timeline.js';
 import { renderOverview, renderChat, renderWelcome, renderSuppliers, renderUsage, renderQuota } from './panels.js';
-import { showNewSession, showSettings, showSupplierDialog, confirmDlg, promptDlg, showShortcuts } from './dialog.js';
+import { showNewSession, showSettings, showSupplierDialog, confirmDlg, promptDlg, showShortcuts, pickSubagent, showSubagentChat, showSchedules } from './dialog.js';
 import { icon } from './icons.js';
 import { syncList, resetList, countUp, flip } from './dom.js';
 import { openPalette } from './palette.js';
@@ -43,6 +43,13 @@ const state = {
   pendingWrites: new Map(),
   /** 侧栏里折叠起来的工作区分组（纯界面偏好，存 localStorage） */
   collapsedGroups: loadCollapsedGroups(),
+  /** 工作区别名 / 置顶：{ "<dirKey>": { alias, pinned } }（存 agenthub.json） */
+  workspaces: {},
+  /** 每个会话派生的子代理列表（Claude Code）：sessionId -> [subagent] */
+  subagents: new Map(),
+  subagentAt: new Map(),
+  /** 概览页的「上下文用量 / 改动文件」缓存：`ov:${id}:${cliSessionId}` -> { usage, files } */
+  overviewCache: new Map(),
 };
 
 const COLLAPSED_KEY = 'agenthub.collapsedGroups';
@@ -118,15 +125,17 @@ window.__agenthub_drop = (payload) => {
 
 async function init() {
   // 启动要的几份数据互不依赖：并行拉，少等几轮 IPC
-  const [settings, projects, suppliers, templates, pins, info] = await Promise.all([
+  const [settings, projects, suppliers, templates, pins, info, workspaces] = await Promise.all([
     api.settings.get(),
     api.projects.list(),
     api.suppliers.list(),
     api.templates.list(),
     api.pins.list(),
     api.info(),
+    api.workspaces.get().catch(() => ({})),
   ]);
   state.settings = settings || {};
+  state.workspaces = (workspaces && typeof workspaces === 'object') ? workspaces : {};
   state.projects = projects || [];
   state.suppliers = suppliers || [];
   state.activeSupplierId = (state.settings && state.settings.activeSupplierId) || (state.suppliers[0] && state.suppliers[0].id) || '';
@@ -366,6 +375,136 @@ function projectName(dir) {
   return parts.length ? parts[parts.length - 1] : (dir || '');
 }
 
+/** 工作区分组键：同一个目录写成 C:\x 和 C:/x 要归到一起（小写 + `/` 分隔） */
+function dirKeyOf(p) {
+  return String(p || '').replace(/\\/g, '/').replace(/\/$/, '').toLowerCase();
+}
+
+/** 工作区显示名：自定义别名优先，否则目录名 */
+function workspaceLabel(dirKey) {
+  const w = state.workspaces[dirKey];
+  return (w && w.alias) ? w.alias : projectName(dirKey);
+}
+
+/** 工作区右键菜单：重命名 / 置顶 */
+function workspaceMenuItems(dirKey) {
+  const w = state.workspaces[dirKey] || {};
+  return [
+    {
+      label: '重命名工作区…',
+      run: async () => {
+        const next = await promptDlg({
+          title: '重命名工作区',
+          label: '给这个工作区起个名字（留空恢复成目录名）：',
+          value: w.alias || '',
+          okText: '保存',
+        });
+        if (next == null) return;
+        state.workspaces = await api.workspaces.set({ key: dirKey, alias: next.trim() });
+        renderSidebar();
+        toast(next.trim() ? `工作区已改名为「${next.trim()}」` : '已恢复成目录名');
+      },
+    },
+    {
+      label: w.pinned ? '取消置顶' : '置顶工作区',
+      run: async () => {
+        state.workspaces = await api.workspaces.set({ key: dirKey, pinned: !w.pinned });
+        renderSidebar();
+        toast(w.pinned ? '已取消置顶' : '已置顶到侧栏最上面');
+      },
+    },
+  ];
+}
+
+/** 从此会话分叉（Claude Code：--resume <id> --fork-session） */
+async function forkSession(s) {
+  try {
+    const view = await api.sessions.fork(s.id);
+    if (view) {
+      upsertSession(view);
+      openSession(view.id);
+      toast('已分叉：' + (view.customName || view.name));
+    }
+  } catch (err) {
+    toast('分叉失败：' + String((err && err.message) || err));
+  }
+}
+
+/**
+ * 概览页的上下文用量 / 改动文件（来自 transcript，读一次缓存；有新输出时作废）。
+ * 首次没有缓存时返回 null 并异步拉取，拿到后重绘。
+ */
+function overviewFor(s) {
+  const key = `ov:${s.id}:${s.cliSessionId}`;
+  if (state.overviewCache.has(key)) return state.overviewCache.get(key);
+  if (s.tool !== 'claude' || !s.cliSessionId) {
+    state.overviewCache.set(key, { usage: null, files: [] });
+    return state.overviewCache.get(key);
+  }
+  api.sessions.history({ cwd: s.cwd, tool: s.tool, cliSessionId: s.cliSessionId, limit: 1 })
+    .then((res) => {
+      state.overviewCache.set(key, { usage: (res && res.usage) || null, files: (res && res.files) || [] });
+      if (state.activeId === s.id && state.tab === 'overview') renderMain();
+    })
+    .catch(() => { state.overviewCache.set(key, { usage: null, files: [] }); });
+  return null;
+}
+
+/** 刷新某个会话的子代理列表（最多 4 秒一次） */
+function refreshSubagents(s, force = false) {
+  if (!s || s.tool !== 'claude' || !s.cliSessionId) return;
+  const at = state.subagentAt.get(s.id) || 0;
+  if (!force && state.subagents.has(s.id) && Date.now() - at < 4000) return;
+  state.subagentAt.set(s.id, Date.now());
+  api.sessions.subagents(s.id).then((list) => {
+    state.subagents.set(s.id, Array.isArray(list) ? list : []);
+    if (state.activeId === s.id) renderHead();
+  }).catch(() => { state.subagents.set(s.id, []); });
+}
+
+/** 点子代理胶囊：先看谱系列表，点一条只读看那条对话 */
+async function openSubagentsFlow(s) {
+  const list = await api.sessions.subagents(s.id).catch(() => []);
+  state.subagents.set(s.id, Array.isArray(list) ? list : []);
+  state.subagentAt.set(s.id, Date.now());
+  if (!list || !list.length) { toast('这个会话没有子代理'); return; }
+  const sub = await pickSubagent({ session: s, subs: list });
+  if (!sub) return;
+  const res = await api.sessions.subagentChat({
+    cwd: s.cwd, cliSessionId: s.cliSessionId, agentId: sub.id, limit: 200,
+  }).catch((err) => ({ messages: [], error: String((err && err.message) || err) }));
+  await showSubagentChat({ session: s, sub, res });
+}
+
+/** 终端页签顶部的「待审批」提示条（来自 Claude Code 的 PermissionRequest hook） */
+function renderApprovalBar(s) {
+  const bar = $('#approval-bar');
+  if (!bar) return;
+  const ap = s && s.pendingApproval;
+  if (!ap) {
+    if (bar.style.display !== 'none') { bar.style.display = 'none'; bar.innerHTML = ''; }
+    return;
+  }
+  bar.style.display = '';
+  bar.innerHTML = '';
+  bar.append(
+    h('span', { class: 'ap-dot' }),
+    h('span', { class: 'ap-text', title: ap.summary || '' },
+      `Claude 请求使用 ${ap.tool || '工具'}`, ap.summary ? `：${ap.summary}` : ''),
+    h('span', { class: 'spacer' }),
+    h('button', { class: 'btn primary', onclick: () => answerApproval(s, true) }, '允许'),
+    h('button', { class: 'btn', onclick: () => answerApproval(s, false) }, '拒绝'),
+  );
+}
+
+/**
+ * 回答审批：允许 = Enter（菜单默认高亮第 1 项 Yes）；
+ * 拒绝 = Esc（Claude Code 的「No, and tell Claude what to do differently」）。
+ */
+function answerApproval(s, allow) {
+  api.sessions.write(s.id, allow ? '\r' : '\x1b');
+}
+
 /**
  * 十六进制颜色 → rgba（模型色点用淡色，不抢备注的暖色）
  */
@@ -435,7 +574,10 @@ function onSessionEvent(evt) {
     // 这个会话有新输出 → 「对话」页签的缓存作废（切到对话时重新读 transcript）；
     // 没有新输出的会话缓存保留，切来切去不用重复读盘/重建 DOM
     const sd = state.sessions.get(evt.id);
-    if (sd) state.chatCache.delete(`${evt.id}:${sd.cliSessionId}`);
+    if (sd) {
+      state.chatCache.delete(`${evt.id}:${sd.cliSessionId}`);
+      state.overviewCache.delete(`ov:${evt.id}:${sd.cliSessionId}`);
+    }
     // 后台会话来了输出 → 侧栏标一个「未读」，切过去才消
     // （多开几个会话时，没有这个提示根本不知道后台那个跑完了）
     // 不再只在 sessions 视图才记：在看用量/供应商页时后台跑完了，回会话列表也能看到未读。
@@ -466,6 +608,9 @@ function onSessionEvent(evt) {
     state.sessions.delete(evt.id);
     state.order = state.order.filter((x) => x !== evt.id);
     state.chatCache.delete(`${evt.id}:${s ? s.cliSessionId : ''}`);
+    state.overviewCache.delete(`ov:${evt.id}:${s ? s.cliSessionId : ''}`);
+    state.subagents.delete(evt.id);
+    state.subagentAt.delete(evt.id);
     terms.dispose(evt.id);
     if (state.activeId === evt.id) {
       state.activeId = state.order[state.order.length - 1] || null;
@@ -499,6 +644,7 @@ function upsertSession(session) {
   if (session.id === state.activeId) {
     if (state.view === 'timeline') renderMain();
     else if (state.tab === 'overview') renderMain();
+    else if (state.view === 'sessions' || state.view === 'projects') renderApprovalBar(session);
   }
 }
 
@@ -531,14 +677,16 @@ function renderSidebar() {
     // 分组键要归一化：同一个目录写成 "C:\\Users\\..." 和 "C:/Users/..." 是同一个地方，
     // 不归一的话会分成两组，看着像两批会话。
     const groups = new Map();
-    const dirKey = (p) => String(p || '').replace(/\\/g, '/').replace(/\/$/, '').toLowerCase();
     for (const s of sessions) {
-      const key = dirKey(s.cwd) || '未知目录';
+      const key = dirKeyOf(s.cwd) || '未知目录';
       if (!groups.has(key)) groups.set(key, []);
       groups.get(key).push(s);
     }
+    // 置顶的工作区排前面（其余保持原有顺序）
+    const pinnedOf = (k) => !!(state.workspaces[k] && state.workspaces[k].pinned);
+    const groupEntries = [...groups.entries()].sort((a, b) => (pinnedOf(b[0]) ? 1 : 0) - (pinnedOf(a[0]) ? 1 : 0));
     const items = [];
-    for (const [dir, group] of groups) {
+    for (const [dir, group] of groupEntries) {
       const gkey = 'g:' + dir;
       // 同目录的会话按启动时间排序：老的在上，新的在下
       const ordered = group.slice().sort((a, b) => (a.startedAt || 0) - (b.startedAt || 0));
@@ -554,8 +702,9 @@ function renderSidebar() {
         title: dir,
       },
         h('span', { class: 'gl-arrow', html: icon('chevron') }),
-        // 组标题用项目名（目录 basename），不是一长串路径
-        h('span', { class: 'gl-name' }, projectName(dir)),
+        // 组标题用工作区名（自定义别名优先，否则目录 basename），不是一长串路径
+        h('span', { class: 'gl-name' }, workspaceLabel(dir)),
+        pinnedOf(dir) ? h('span', { class: 'gl-pin', title: '已置顶' }, '★') : null,
         h('span', { class: 'gl-count' }, String(ordered.length)),
         collapsed && hasUnread ? h('span', { class: 'gl-unread', title: '折叠的组里有未读输出' }) : null);
       const toggle = () => {
@@ -567,6 +716,12 @@ function renderSidebar() {
       label.addEventListener('click', toggle);
       label.addEventListener('keydown', (e) => {
         if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); toggle(); }
+      });
+      // 工作区的别名 / 置顶：组标题上右键
+      label.addEventListener('contextmenu', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        openMenu(e.clientX, e.clientY, workspaceMenuItems(dir));
       });
       items.push({ key: gkey, el: label });
       if (collapsed) continue;
@@ -596,7 +751,7 @@ function renderSidebar() {
       const item = h('button', { class: 'item' + (idx > 0 ? ' sep-top' : ''), title: p.path, dataset: { flipKey: key } },
         h('span', { class: 'body-txt' },
           h('span', { class: 't1' },
-            h('span', { class: 't1-name' }, p.name),
+            h('span', { class: 't1-name' }, workspaceLabel(dirKeyOf(p.path))),
             launchIcons(p.path, state.activeSupplierId, '')),
           h('span', { class: 't2 is-path', title: p.path },
             h('span', { class: 't2-main' }, parentDirLabel(p.path)),
@@ -815,6 +970,8 @@ function sessionEntry(s, ctx = {}) {
     e.stopPropagation();
     openMenu(e.clientX, e.clientY, [
       { label: '重命名…', run: () => renameSession(s) },
+      { label: '定时任务…', run: () => showSchedules({ session: s, api }) },
+      ...(s.tool === 'claude' && s.cliSessionId ? [{ label: '从此会话分叉', run: () => forkSession(s) }] : []),
       { label: '复制全部终端输出', run: () => copySessionOutput(s) },
       { label: '导出终端输出…', run: () => exportSessionOutput(s) },
       { label: '删除会话', danger: true, run: async () => {
@@ -1020,6 +1177,23 @@ function renderHead() {
   // 模型切换：同一会话里直接换（Claude Code 会收到 /model xxx）
   head.append(modelSwitchControl(s));
 
+  // 子代理胶囊（Claude Code 的 Task 派生）：有才显示；还有在跑的时候呼吸
+  if (s.tool === 'claude' && s.cliSessionId) {
+    const subs = state.subagents.get(s.id);
+    if (subs === undefined) refreshSubagents(s);
+    else if (subs.length) {
+      const busy = subs.some((x) => !x.finished);
+      if (busy) refreshSubagents(s);
+      head.append(h('button', {
+        class: 'subagent-pill' + (busy ? ' breathing' : ''),
+        title: '查看这个会话派生的子代理（只读）',
+        onclick: () => openSubagentsFlow(s),
+      },
+        h('span', { class: 'dot ' + (busy ? 'running' : 'exited') }),
+        `子代理 ${subs.length}`));
+    }
+  }
+
   const pill = h('span', { class: `pill ${s.status}` },
     h('span', { class: 'dot' }),
     h('span', {}, s.status === 'running' ? '运行中' : '已退出'));
@@ -1134,6 +1308,8 @@ function showSessionMenu(e, s) {
     { label: '在资源管理器中打开', run: () => api.shell.openPath(s.cwd) },
     { label: '在独立终端窗口打开', run: () => openInTerminal(s) },
     { label: '复制会话 ID', run: () => navigator.clipboard.writeText(s.cliSessionId || '') },
+    { label: '定时任务…', run: () => showSchedules({ session: s, api }) },
+    ...(s.tool === 'claude' && s.cliSessionId ? [{ label: '从此会话分叉', run: () => forkSession(s) }] : []),
     { label: '复制全部终端输出', run: () => copySessionOutput(s) },
     { label: '导出终端输出…', run: () => exportSessionOutput(s) },
     {
@@ -1359,6 +1535,8 @@ function renderMain() {
 
   if (state.tab === 'terminal') {
     $('.panel[data-panel="terminal"]').classList.add('active');
+    // 待审批提示条（hook 触发的 pendingApproval）
+    renderApprovalBar(s);
     const freshTerminal = !terms.has(s.id);
     terms.ensure(s.id);
     // 重启应用后恢复的历史输出：只补一次
@@ -1378,7 +1556,10 @@ function renderMain() {
     if (freshTerminal && s.status === 'running') terms.handshake(s.id);
   } else if (state.tab === 'overview') {
     $('.panel[data-panel="overview"]').classList.add('active');
-    renderOverview($('#ov'), s, state.order.map((id) => state.sessions.get(id)).filter(Boolean));
+    const sup = state.suppliers.find((x) => x.id === (s.supplierId || state.activeSupplierId));
+    const limit = Number(sup && sup.contextLimit) || 200000;
+    const ov = overviewFor(s);
+    renderOverview($('#ov'), s, state.order.map((id) => state.sessions.get(id)).filter(Boolean), ov ? { ...ov, limit } : null);
   } else if (state.tab === 'chat') {
     $('.panel[data-panel="chat"]').classList.add('active');
     loadChat(s);

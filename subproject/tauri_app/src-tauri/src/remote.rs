@@ -23,6 +23,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use futures_util::stream::Stream;
 use serde_json::{json, Map, Value};
+use std::collections::VecDeque;
 use std::convert::Infallible;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -36,6 +37,63 @@ pub struct RemoteCtx {
     pub app: tauri::AppHandle,
     pub last_command: Mutex<String>,
     pub ntfy_cursor: Mutex<Option<String>>,
+    /// 手机指令幂等去重：(会话 id, requestId)，只记最近 200 条
+    pub recent_inputs: Mutex<VecDeque<(String, String)>>,
+}
+
+/// 本机局域网 IPv4（UDP connect 技巧，不发任何包）；拿不到返回 None
+fn lan_ipv4() -> Option<String> {
+    let sock = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    sock.connect("8.8.8.8:80").ok()?;
+    let ip = sock.local_addr().ok()?.ip();
+    if ip.is_loopback() || ip.is_unspecified() {
+        return None;
+    }
+    Some(ip.to_string())
+}
+
+/// 控制台地址：优先用户配的 publicUrl（外网 / 内网穿透）；否则 host:port，
+/// host 是 0.0.0.0 / 空 / 通配时换成本机局域网 IP（0.0.0.0 手机可连不上）；
+/// 末尾带上访问令牌，手机点链接直接就能用控制台。
+pub fn console_url_for(settings: &Value) -> String {
+    let cfg = settings.get("mobile").cloned().unwrap_or_else(|| json!({}));
+    let public_url = jstr(&cfg, "publicUrl");
+    let port = cfg.get("port").and_then(|v| v.as_f64()).unwrap_or(8777.0) as i64;
+    let mut url = if !public_url.is_empty() {
+        public_url
+    } else {
+        let host_raw = jstr_or(&cfg, "host", "127.0.0.1");
+        let host = if host_raw.is_empty() || host_raw == "0.0.0.0" || host_raw == "::" {
+            lan_ipv4().unwrap_or_else(|| "127.0.0.1".to_string())
+        } else {
+            host_raw
+        };
+        format!("http://{}:{}/", host, port)
+    };
+    let token = jstr(&cfg, "authToken");
+    if !token.is_empty() && !url.contains("token=") {
+        url.push_str(if url.contains('?') { "&" } else { "?" });
+        url.push_str("token=");
+        url.push_str(&token);
+    }
+    url
+}
+
+/// 从 PermissionRequest hook 的 tool_input 里挑一句人话摘要
+fn approval_summary(input: Option<&Value>) -> String {
+    let Some(v) = input else { return String::new() };
+    if !v.is_object() {
+        return String::new();
+    }
+    for k in ["command", "file_path", "path", "notebook_path", "pattern", "url", "description"] {
+        if let Some(s) = v.get(k).and_then(|x| x.as_str()) {
+            if !s.trim().is_empty() {
+                return s.trim().chars().take(140).collect();
+            }
+        }
+    }
+    let js = serde_json::to_string(v).unwrap_or_default();
+    js.chars().take(140).collect()
 }
 
 pub struct RemoteRuntime {
@@ -70,7 +128,8 @@ fn summary(view: &Value) -> Value {
         "startedAt": view.get("startedAt").cloned().unwrap_or(Value::Null),
         "lastActivityAt": view.get("lastActivityAt").cloned().unwrap_or(Value::Null),
         "note": jstr(view, "note"),
-        "pid": view.get("pid").cloned().unwrap_or(Value::Null)
+        "pid": view.get("pid").cloned().unwrap_or(Value::Null),
+        "pendingApproval": view.get("pendingApproval").cloned().unwrap_or(Value::Null)
     })
 }
 
@@ -97,27 +156,8 @@ impl RemoteCtx {
 
 
     /// 手机控制台地址：写进推送里，点通知直接进控制台
-    ///
-    /// 优先用用户配的 publicUrl（外网/内网穿透后的地址），
-    /// 没有就用 host:port。
     pub fn console_url(&self) -> String {
-        let cfg = self.mobile_cfg();
-        let public_url = jstr(&cfg, "publicUrl");
-        let mut url = if !public_url.is_empty() {
-            public_url
-        } else {
-            let host = jstr_or(&cfg, "host", "127.0.0.1");
-            let port = cfg.get("port").and_then(|v| v.as_f64()).unwrap_or(8777.0) as i64;
-            format!("http://{}:{}/", host, port)
-        };
-        // 带上访问令牌：手机点通知里的链接直接就能用控制台，不用再输一次
-        let token = jstr(&cfg, "authToken");
-        if !token.is_empty() && !url.contains("token=") {
-            url.push_str(if url.contains('?') { "&" } else { "?" });
-            url.push_str("token=");
-            url.push_str(&token);
-        }
-        url
+        console_url_for(&self.store.get_settings())
     }
 
     /// 推送到手机（自动带上控制台地址）
@@ -218,6 +258,11 @@ impl RemoteCtx {
 
         let (title, text, level, mut push) = match kind.as_str() {
             "Stop" => {
+                // 这一轮结束了：之前挂着的待审批状态作废
+                {
+                    let mut m = lock_safe(&self.manager);
+                    m.set_approval_by_cli(&session_id, None);
+                }
                 let last = body
                     .get("last_assistant_message")
                     .and_then(|v| v.as_str())
@@ -235,9 +280,22 @@ impl RemoteCtx {
                     let t = jstr(body, "tool_name");
                     if t.is_empty() { "工具".to_string() } else { t }
                 };
+                let summary = approval_summary(body.get("tool_input"));
+                {
+                    let mut m = lock_safe(&self.manager);
+                    m.set_approval_by_cli(
+                        &session_id,
+                        Some(json!({ "tool": tool_name, "summary": summary, "at": now_ms() })),
+                    );
+                }
                 (
                     "需要你确认".to_string(),
-                    format!("{}\n{} 需要批准\n回复数字或 y/n 即可", where_, tool_name),
+                    format!(
+                        "{}\n{} 需要批准{}\n回复数字或 y/n 即可",
+                        where_,
+                        tool_name,
+                        if summary.is_empty() { String::new() } else { format!("：{}", summary) }
+                    ),
                     "timeSensitive".to_string(),
                     true,
                 )
@@ -286,11 +344,18 @@ impl RemoteCtx {
             // 「Stop」事件也会迟迟不返回。
             let cfg = self.mobile_cfg();
             let app = self.app.clone();
-            // 带上控制台地址：点通知直接进控制台，在手机上给会话下指令
+            // 带上控制台地址 + 会话 id：点通知直接落到对应会话，在手机上给会话下指令
+            let mut push_url = self.console_url();
+            let hub_id = s.as_ref().map(|v| jstr(v, "id")).unwrap_or_default();
+            if !hub_id.is_empty() {
+                push_url.push_str(if push_url.contains('?') { "&" } else { "?" });
+                push_url.push_str("session=");
+                push_url.push_str(&hub_id);
+            }
             let payload = json!({
                 "title": title, "body": text, "level": level,
                 "tags": "robot", "group": "AgentHub",
-                "url": self.console_url()
+                "url": push_url
             });
             let title_bg = title.clone();
             tauri::async_runtime::spawn(async move {
@@ -661,11 +726,26 @@ async fn api_session_input(
 ) -> Json<Value> {
     let text = jstr(&body, "text");
     let enter = body.get("enter").and_then(|v| v.as_bool()) != Some(false);
+    // 幂等：带 requestId 的请求重试时不再往 PTY 里写第二遍
+    let rid = jstr(&body, "requestId");
+    if !rid.is_empty() {
+        let seen = lock_safe(&ctx.recent_inputs);
+        if seen.iter().any(|(sid, r)| sid == &id && r == &rid) {
+            return Json(json!({ "ok": true, "deduped": true }));
+        }
+    }
     let payload = if enter { format!("{}\r", text) } else { text };
     let ok = {
         let mut m = lock_safe(&ctx.manager);
         m.write(&id, &payload)
     };
+    if ok && !rid.is_empty() {
+        let mut seen = lock_safe(&ctx.recent_inputs);
+        seen.push_back((id.clone(), rid));
+        while seen.len() > 200 {
+            seen.pop_front();
+        }
+    }
     Json(json!({ "ok": ok, "error": if ok { "" } else { "会话不在了" } }))
 }
 
@@ -808,6 +888,7 @@ pub fn start_server(
         app,
         last_command: Mutex::new(String::new()),
         ntfy_cursor: Mutex::new(None),
+        recent_inputs: Mutex::new(VecDeque::new()),
     });
 
     let addr = format!("{}:{}", host, port);

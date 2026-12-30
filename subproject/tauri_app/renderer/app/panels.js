@@ -51,7 +51,23 @@ export function renderWelcome(el, { onNew, onOpenDir, projects = [] }) {
 }
 
 /** 概览面板 */
-export function renderOverview(el, session, all) {
+/** 上下文 token 数的紧凑写法：142k / 1.0M */
+function fmtTok(n) {
+  const v = Number(n) || 0;
+  if (v >= 1e6) return (v / 1e6).toFixed(2) + 'M';
+  if (v >= 1000) return Math.round(v / 1000) + 'k';
+  return String(v);
+}
+
+/** 绝对路径 → 相对工作目录的路径（不在目录下就原样返回） */
+function relToCwd(p, cwd) {
+  const a = String(p || '').replace(/\\/g, '/');
+  const b = String(cwd || '').replace(/\\/g, '/').replace(/\/$/, '');
+  if (b && a.toLowerCase().startsWith(b.toLowerCase() + '/')) return a.slice(b.length + 1);
+  return a;
+}
+
+export function renderOverview(el, session, all, overview = null) {
   el.innerHTML = '';
   if (!session) {
     el.append(h('div', { class: 'empty-hint' }, '左侧选择一个会话'));
@@ -87,6 +103,45 @@ export function renderOverview(el, session, all) {
     dl.append(h('dt', {}, k), h('dd', {}, v));
   }
   el.append(dl);
+
+  // ---- 上下文用量（来自 Claude transcript 最后一条带 usage 的 assistant 消息）----
+  if (overview && overview.usage && overview.usage.used > 0) {
+    const used = Number(overview.usage.used) || 0;
+    const limit = Number(overview.limit) || 200000;
+    const pct = Math.max(0, Math.min(100, Math.round((used / limit) * 100)));
+    const level = pct >= 95 ? 'crit' : pct >= 80 ? 'warn' : '';
+    const box = h('div', { class: 'ctx-box' },
+      h('div', { class: 'ctx-line' },
+        h('span', { class: 'ctx-label' }, '上下文用量'),
+        h('b', { class: 'ctx-val' }, `${fmtTok(used)} / ${fmtTok(limit)}`),
+        h('span', { class: `ctx-pct ${level}` }, `${pct}%`)),
+      h('div', { class: 'ctx-bar' }, h('div', { class: `ctx-fill ${level}`, style: { width: `${pct}%` } })));
+    if (pct >= 95) box.append(h('div', { class: 'hint' }, '上下文快满了，建议在终端里 /compact，或开一个新会话'));
+    else if (pct >= 80) box.append(h('div', { class: 'hint' }, '上下文已用八成以上，注意 /compact'));
+    el.append(box);
+  }
+
+  // ---- 改动的文件（transcript 里 Edit / Write / MultiEdit / NotebookEdit）----
+  if (overview && Array.isArray(overview.files) && overview.files.length) {
+    el.append(h('h3', {}, `改动的文件（${overview.files.length}）`));
+    const list = h('div', { class: 'chg-list' });
+    for (const f of overview.files) {
+      const rel = relToCwd(f.path, session.cwd);
+      const row = h('button', {
+        type: 'button',
+        class: 'chg-row',
+        title: `${f.path}\n点击在资源管理器中选中`,
+        onclick: () => {
+          const fn = window.api && window.api.shell && window.api.shell.showItem;
+          if (fn) fn(f.path);
+        },
+      },
+        h('span', { class: 'chg-name' }, rel),
+        f.edits > 1 ? h('span', { class: 'chg-n' }, `×${f.edits}`) : null);
+      list.append(row);
+    }
+    el.append(list);
+  }
 }
 
 function stat(big, small) {

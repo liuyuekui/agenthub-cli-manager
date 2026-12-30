@@ -62,6 +62,10 @@ pub struct Session {
     pub custom_name: String,
     /// 这一轮空闲提醒是不是已经推过了（有新输出时清零）
     pub idle_notified: bool,
+    /// CLI 正在等用户批准某个工具调用（来自 PermissionRequest hook；没有就是 None）
+    pub pending_approval: Option<Value>,
+    /// 这个会话是「分叉」出来的（Claude：--resume <id> --fork-session）
+    pub fork_session: bool,
     pub proc: Option<ProcHandle>,
 }
 
@@ -313,6 +317,8 @@ impl SessionManager {
                 was_running: x.get("wasRunning").map(truthy).unwrap_or(false),
                 custom_name: jstr(x, "customName"),
                 idle_notified: false,
+                pending_approval: None,
+                fork_session: false,
                 pid: None,
                 started_at: x.get("startedAt").and_then(|v| v.as_i64()).unwrap_or(0),
                 last_activity_at: x.get("lastActivityAt").and_then(|v| v.as_i64()).unwrap_or(0),
@@ -426,7 +432,8 @@ impl SessionManager {
             "outputSize": s.output.chars().count(),
             "restored": s.restored,
             "exitCode": s.exit_code,
-            "modelSwitchLog": s.model_switch_log
+            "modelSwitchLog": s.model_switch_log,
+            "pendingApproval": s.pending_approval
         })
     }
 
@@ -444,6 +451,8 @@ impl SessionManager {
             .get("skipPermissions")
             .and_then(|v| v.as_bool())
             .unwrap_or(true);
+        // 分叉：用 resumeId 指向原会话 + fork 标志（Claude 会生成新的 session id，原会话不受影响）
+        let fork_session = payload.get("forkSession").and_then(|v| v.as_bool()).unwrap_or(false);
         let mut cli_id = jstr(payload, "cliSessionId");
         let mut effective_resume = jstr(payload, "resumeId");
         if !effective_resume.is_empty() && !history::has_conversation(&effective_resume, &cwd) {
@@ -490,6 +499,8 @@ impl SessionManager {
             was_running: true,
             custom_name: String::new(),
             idle_notified: false,
+            pending_approval: None,
+            fork_session,
             pid: None,
             started_at: now,
             last_activity_at: now,
@@ -509,11 +520,56 @@ impl SessionManager {
             self.sessions.remove(idx);
             return Err(err);
         }
+        if fork_session {
+            // 分叉出来的会话：Claude 会生成新的 session id，后台去项目目录里认领
+            self.watch_fork_session_id(&id, &cwd, now);
+        }
         self.store.seed_note_from_cwd(&id, &cwd);
         let view = self.public_view(&self.sessions[idx]);
         self.emit(json!({ "type": "update", "session": view }));
         self.save_now();
         Ok(view)
+    }
+
+    /// 分叉会话启动后，Claude 会生成一个新的 session id（不是我们传的）：
+    /// 后台盯一会儿项目目录，把新出现的 transcript 文件名认领成这个会话的 cli_session_id。
+    fn watch_fork_session_id(&self, sid: &str, cwd: &str, since: i64) {
+        if self.self_ref.strong_count() == 0 {
+            return;
+        }
+        let weak = self.self_ref.clone();
+        let sid = sid.to_string();
+        let cwd = cwd.to_string();
+        thread::spawn(move || {
+            for _ in 0..45 {
+                thread::sleep(Duration::from_millis(2000));
+                let Some(arc) = weak.upgrade() else { return };
+                let mut m = lock_safe(&arc);
+                let Some(pos) = m.sessions.iter().position(|s| s.id == sid) else { return };
+                if m.sessions[pos].status != "running" || !m.sessions[pos].fork_session {
+                    return;
+                }
+                let mut exclude: Vec<String> = vec![m.sessions[pos].resume_id.clone()];
+                for (i, s) in m.sessions.iter().enumerate() {
+                    if i != pos && !s.cli_session_id.is_empty() {
+                        exclude.push(s.cli_session_id.clone());
+                    }
+                }
+                let Some(new_id) = history::newest_claude_session_id(&cwd, since, &exclude) else {
+                    continue;
+                };
+                {
+                    let s = &mut m.sessions[pos];
+                    s.cli_session_id = new_id;
+                    s.resume_id = String::new();
+                    s.fork_session = false;
+                }
+                let view = m.public_view(&m.sessions[pos]);
+                m.emit(json!({ "type": "update", "session": view }));
+                m.save_now();
+                return;
+            }
+        });
     }
 
     /// 准备环境、构建命令、打开 PTY 并挂上读写/退出线程。调用前 session 字段（cwd/tool/model/...）要已填好。
@@ -534,6 +590,7 @@ impl SessionManager {
         };
         let supplier = supplier.unwrap_or(Value::Null);
         let skip_permissions = self.sessions[idx].skip_permissions;
+        let fork_session = self.sessions[idx].fork_session;
 
         let provider_env = env_from_provider(&supplier, &model);
         let settings_path = if tool == "claude" {
@@ -553,6 +610,7 @@ impl SessionManager {
                 skip_permissions,
                 cli_session_id: &cli_session_id,
                 resume_id: &resume_id,
+                fork: fork_session,
                 settings_path: &settings_path,
                 supplier: if supplier.is_object() { Some(&supplier) } else { None },
                 mcp_extra_args: &[],
@@ -563,6 +621,8 @@ impl SessionManager {
         {
             let s = &mut self.sessions[idx];
             s.settings_path = settings_path;
+            // 重启 / 恢复后，之前挂着的待审批状态已经作废
+            s.pending_approval = None;
         }
 
         let pair = native_pty_system()
@@ -950,20 +1010,57 @@ impl SessionManager {
             }
         }
         self.sessions[idx].status = "exited".to_string();
+        self.sessions[idx].pending_approval = None;
         let view = self.public_view(&self.sessions[idx]);
         self.emit(json!({ "type": "update", "session": view }));
         true
     }
 
     pub fn write(&mut self, id: &str, data: &str) -> bool {
-        let Some(s) = self.sessions.iter_mut().find(|s| s.id == id) else {
+        let Some(idx) = self.sessions.iter().position(|s| s.id == id) else {
             return false;
         };
-        let Some(proc) = s.proc.as_mut() else {
-            return false;
+        // 用户往终端里敲了东西（包括手机上的「允许 / 拒绝」）→ 待审批状态作废
+        let had_pending = self.sessions[idx].pending_approval.is_some();
+        if had_pending {
+            self.sessions[idx].pending_approval = None;
+        }
+        let ok = {
+            let s = &mut self.sessions[idx];
+            match s.proc.as_mut() {
+                Some(proc) => {
+                    proc.writer.write_all(data.as_bytes()).is_ok() && proc.writer.flush().is_ok()
+                }
+                None => false,
+            }
         };
-        let ok = proc.writer.write_all(data.as_bytes()).is_ok() && proc.writer.flush().is_ok();
+        if had_pending {
+            let view = self.public_view(&self.sessions[idx]);
+            self.emit(json!({ "type": "update", "session": view }));
+        }
         ok
+    }
+
+    /// PermissionRequest hook 到了 / 结束了：给对应会话挂上或清掉待审批状态。
+    /// 返回是否找到了会话。
+    pub fn set_approval_by_cli(&mut self, cli_session_id: &str, approval: Option<Value>) -> bool {
+        if cli_session_id.is_empty() {
+            return false;
+        }
+        let Some(idx) = self
+            .sessions
+            .iter()
+            .position(|s| s.cli_session_id == cli_session_id)
+        else {
+            return false;
+        };
+        if self.sessions[idx].pending_approval == approval {
+            return true;
+        }
+        self.sessions[idx].pending_approval = approval;
+        let view = self.public_view(&self.sessions[idx]);
+        self.emit(json!({ "type": "update", "session": view }));
+        true
     }
 
     pub fn resize(&mut self, id: &str, cols: u16, rows: u16) -> bool {

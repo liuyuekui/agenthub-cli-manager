@@ -286,6 +286,86 @@ try {
       })()`);
       check('侧栏支持未读标记（class 存在）', unreadRes.hasUnreadClass !== undefined, JSON.stringify(unreadRes));
 
+      // 自绘弹窗（替代原生 prompt / confirm）+ 定时任务弹窗
+      const dlgTest = await ev(`(async () => {
+        const item = document.querySelector('.item[data-sid="' + ${JSON.stringify(sid)} + '"]');
+        if (!item) return { ok: false, why: 'no item' };
+        const openCtx = () => item.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 40, clientY: 40 }));
+        const wait = (ms) => new Promise(r => setTimeout(r, ms));
+        // ① 重命名（自绘 prompt）
+        openCtx();
+        const mi = [...document.querySelectorAll('.menu-item')].find(x => x.textContent.includes('重命名'));
+        if (!mi) return { ok: false, why: 'no rename item' };
+        mi.click();
+        await wait(100);
+        const t1 = document.querySelector('#dlg-title').textContent;
+        const hasInput = !!document.querySelector('#dlg-form input');
+        document.querySelector('#dlg-cancel').click();
+        await wait(80);
+        // ② 定时任务弹窗
+        openCtx();
+        const ms = [...document.querySelectorAll('.menu-item')].find(x => x.textContent.includes('定时任务'));
+        if (!ms) return { ok: false, why: 'no sched item' };
+        ms.click();
+        await wait(300);
+        const t2 = document.querySelector('#dlg-title').textContent;
+        const schedUi = !!document.querySelector('.sched-wrap') && !!document.querySelector('.sched-auth');
+        document.querySelector('#dlg-ok').click();
+        await wait(120);
+        // ③ 删除确认（自绘 confirm，危险按钮）
+        openCtx();
+        const md = [...document.querySelectorAll('.menu-item')].find(x => x.textContent.includes('删除会话'));
+        if (!md) return { ok: false, why: 'no delete item' };
+        md.click();
+        await wait(100);
+        const t3 = document.querySelector('#dlg-title').textContent;
+        const dangerBtn = document.querySelector('#dlg-ok').classList.contains('danger');
+        document.querySelector('#dlg-cancel').click();
+        await wait(100);
+        const maskOpen = document.querySelector('#mask').classList.contains('show');
+        const stillThere = !!window.__agenthub.state.sessions.get(${JSON.stringify(sid)});
+        return { ok: true, t1, hasInput, t2, schedUi, t3, dangerBtn, maskOpen, stillThere };
+      })()`);
+      check('自绘弹窗：重命名 prompt / 定时任务 / 删除确认（danger）',
+        !!(dlgTest.ok && dlgTest.t1 === '重命名会话' && dlgTest.hasInput && dlgTest.t2 === '定时任务' && dlgTest.schedUi
+          && dlgTest.t3 === '删除会话' && dlgTest.dangerBtn && !dlgTest.maskOpen && dlgTest.stillThere),
+        JSON.stringify(dlgTest).slice(0, 220));
+
+      // 设置弹窗：死字段移除，MCP / 防火墙 / 二维码区就位
+      const setTest = await ev(`(async () => {
+        document.querySelector('#btn-settings').click();
+        await new Promise(r => setTimeout(r, 600));
+        const title = document.querySelector('#dlg-title').textContent;
+        const maskOpen = document.querySelector('#mask').classList.contains('show');
+        const hasMcp = !!document.querySelector('.mcp-box');
+        const hasFw = !!document.querySelector('.fw-row');
+        const hasQr = !!document.querySelector('.qr-box');
+        const hasOldProvider = !![...document.querySelectorAll('#dlg-form label')].find(l => /Base URL|API Token|上下文长度上限/.test(l.textContent));
+        document.querySelector('#dlg-cancel').click();
+        await new Promise(r => setTimeout(r, 120));
+        return { title, maskOpen, hasMcp, hasFw, hasQr, hasOldProvider };
+      })()`);
+      check('设置弹窗：旧 provider 字段已移除 + MCP / 防火墙 / 二维码区就位',
+        !!(setTest.title === '设置' && setTest.maskOpen && setTest.hasMcp && setTest.hasFw && setTest.hasQr && !setTest.hasOldProvider),
+        JSON.stringify(setTest));
+
+      // 侧栏分组折叠（点组标题收起，再点展开）
+      const foldTest = await ev(`(async () => {
+        const wait = (ms) => new Promise(r => setTimeout(r, ms));
+        const label = [...document.querySelectorAll('.group-label')].find(x => !x.classList.contains('collapsed'));
+        if (!label) return { ok: false, why: 'no group label' };
+        label.click();
+        await wait(80);
+        const collapsed = !!document.querySelector('.group-label.collapsed');
+        const stored = localStorage.getItem('agenthub.collapsedGroups') || '';
+        const again = document.querySelector('.group-label.collapsed');
+        if (again) again.click();
+        await wait(80);
+        return { ok: true, collapsed, storedLen: stored.length, expandedAgain: !document.querySelector('.group-label.collapsed') };
+      })()`);
+      check('侧栏分组可折叠（localStorage 记忆 + 再点展开）',
+        !!(foldTest.ok && foldTest.collapsed && foldTest.storedLen > 2 && foldTest.expandedAgain), JSON.stringify(foldTest));
+
       await ev(`window.api.sessions.write(${JSON.stringify(sid)}, "echo hello_agenthub_tauri\\r")`);
       const out2 = await waitFor(async () => {
         const s = await ev(`window.api.sessions.snapshot(${JSON.stringify(sid)})`);
@@ -318,6 +398,19 @@ try {
         return s && s.includes('from_http_tauri') ? s : null;
       }, 8000);
       check('手机接口 POST input 写入终端', !!(inp.ok && out3));
+
+      // 幂等：同一个 requestId 重试不重复写入
+      const rid = 'e2e-rid-' + Date.now();
+      const dup1 = await httpJson(`/api/sessions/${sid}/input`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ text: '', enter: false, requestId: rid }),
+      });
+      const dup2 = await httpJson(`/api/sessions/${sid}/input`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ text: '', enter: false, requestId: rid }),
+      });
+      check('手机输入幂等（同 requestId 重试只写一次）', !!(dup1.ok && dup2.ok && dup2.deduped === true),
+        JSON.stringify({ first: dup1, second: dup2 }).slice(0, 140));
 
       const cmdReply = await httpJson('/api/command', {
         method: 'POST', headers: { 'content-type': 'application/json' },
@@ -435,6 +528,46 @@ try {
 
       const hist = await ev(`window.api.sessions.history({ cwd: ${JSON.stringify(TEST_DIR)}, tool: 'claude', cliSessionId: '' })`);
       check('sessions.history 返回结构', !!(hist && Array.isArray(hist.messages)));
+      check('sessions.history 带 usage / files（概览用）', !!(hist && ('usage' in hist) && Array.isArray(hist.files)),
+        JSON.stringify({ usage: hist?.usage, files: hist?.files?.length }));
+
+      // 工作区元数据（别名 / 置顶）
+      const wsSet = await ev(`window.api.workspaces.set({ key: 'e2e-ws-key', alias: '测试别名', pinned: true })`);
+      const wsClear = await ev(`window.api.workspaces.set({ key: 'e2e-ws-key', alias: '', pinned: false })`);
+      check('workspaces 别名 / 置顶（set + 清空）',
+        !!(wsSet['e2e-ws-key'] && wsSet['e2e-ws-key'].alias === '测试别名' && wsSet['e2e-ws-key'].pinned === true && !wsClear['e2e-ws-key']),
+        JSON.stringify({ set: wsSet['e2e-ws-key'], cleared: !wsClear['e2e-ws-key'] }));
+
+      // MCP 只读列表
+      const mcp = await ev('window.api.mcp.list()');
+      check('mcp.list 返回数组', Array.isArray(mcp), 'count=' + (mcp && mcp.length));
+
+      // 定时任务 CRUD（一次性 + 未来时间，避免触发）
+      const schFuture = Date.now() + 86400000;
+      const schList = await ev(`window.api.schedules.save({ sessionId: 's_none', prompt: 'e2e-sched', rule: { type: 'once', at: ${schFuture} }, enabled: true })`);
+      const schItem = Array.isArray(schList) ? schList.find((x) => x.prompt === 'e2e-sched') : null;
+      const schOff = schItem ? await ev(`window.api.schedules.save({ id: ${JSON.stringify(schItem.id)}, sessionId: 's_none', prompt: 'e2e-sched', rule: { type: 'once', at: ${schFuture} }, enabled: false })`) : [];
+      const schDel = schItem ? await ev(`window.api.schedules.remove(${JSON.stringify(schItem.id)})`) : [];
+      check('schedules.save / 停用 / 删除',
+        !!(schItem && schItem.id && schItem.rule && schItem.rule.type === 'once' && Array.isArray(schOff) && schOff.find((x) => x.id === schItem.id)?.enabled === false && !schDel.some((x) => x.id === schItem.id)),
+        JSON.stringify({ id: schItem?.id, off: schOff.find((x) => x.id === schItem?.id)?.enabled }));
+
+      // 手机控制台地址（含令牌） + 防火墙状态接口
+      const curlInfo = await ev('window.api.mobile.consoleUrl()');
+      check('mobile.consoleUrl 带令牌', !!(curlInfo && /token=/.test(curlInfo.url || '')), String(curlInfo && curlInfo.url).replace(/token=.*/, 'token=…'));
+      const fw = await ev('window.api.mobile.firewallStatus()');
+      check('mobile.firewallStatus 返回状态', !!(fw && typeof fw.status === 'string' && ['allowed', 'missing', 'na', 'unknown'].includes(fw.status)),
+        JSON.stringify({ status: fw?.status, loopback: fw?.loopback }));
+
+      // 新界面元素（可发现性入口 / 审批条 / 二维码库）
+      const uiNew = await ev(`({
+        paletteBtn: !!document.querySelector('#btn-palette'),
+        tabSearch: !!document.querySelector('#tab-search'),
+        approvalBar: !!document.querySelector('#approval-bar'),
+        qrLib: typeof window.qrcode === 'function',
+      })`);
+      check('可发现性入口 / 审批条 / 二维码库已就位', !!(uiNew.paletteBtn && uiNew.tabSearch && uiNew.approvalBar && uiNew.qrLib),
+        JSON.stringify(uiNew));
 
       // 命令面板（Ctrl+K）
       const pal = await ev(`(() => {
@@ -534,6 +667,24 @@ try {
         } catch { return false; }
       });
       check('会话级 --settings 文件已生成（供应商端点/模型/token）', hit, `files=${sfiles.length}`);
+
+      // 审批状态：PermissionRequest hook → pendingApproval；Stop → 清除
+      const permHook = await httpJson('/api/hook', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ hook_event_name: 'PermissionRequest', session_id: csv && csv.cliSessionId, tool_name: 'Bash', tool_input: { command: 'rm -rf /tmp/e2e' } }),
+      });
+      await sleep(250);
+      const withPending = (await ev('window.api.sessions.list()')).find((x) => x.id === csid);
+      await httpJson('/api/hook', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ hook_event_name: 'Stop', session_id: csv && csv.cliSessionId, last_assistant_message: 'done' }),
+      });
+      await sleep(250);
+      const afterStop = (await ev('window.api.sessions.list()')).find((x) => x.id === csid);
+      check('PermissionRequest → pendingApproval，Stop 清除',
+        !!(permHook.ok && withPending && withPending.pendingApproval && withPending.pendingApproval.tool === 'Bash'
+          && withPending.pendingApproval.summary === 'rm -rf /tmp/e2e' && afterStop && !afterStop.pendingApproval),
+        JSON.stringify({ pending: withPending && withPending.pendingApproval, cleared: afterStop && !afterStop.pendingApproval }).slice(0, 160));
       if (csid) {
         await ev(`window.api.sessions.stop(${JSON.stringify(csid)})`);
         await sleep(400);
