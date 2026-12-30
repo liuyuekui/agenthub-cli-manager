@@ -315,6 +315,8 @@ export async function showSettings({ settings = {}, providers = [], api }) {
     skipPermissions: settings.skipPermissions !== false,
     // 启动时自动恢复上次跑着的会话
     autoResume: settings.autoResume !== false,
+    // 桌面提醒：后台会话完成 / 待确认 → 提示音 + 任务栏闪烁 + 标题角标
+    desktopAlerts: settings.desktopAlerts !== false,
     // 强调色预设
     accent: settings.accent || 'blue',
   };
@@ -334,6 +336,9 @@ export async function showSettings({ settings = {}, providers = [], api }) {
 
   const autoResumeChk = h('input', { type: 'checkbox', checked: state.autoResume });
   autoResumeChk.addEventListener('change', () => { state.autoResume = autoResumeChk.checked; });
+
+  const desktopAlertsChk = h('input', { type: 'checkbox', checked: state.desktopAlerts });
+  desktopAlertsChk.addEventListener('change', () => { state.desktopAlerts = desktopAlertsChk.checked; });
 
   const modelInput = mk('model', 'text', 'MiniMax-M3.1-Flash');
 
@@ -588,6 +593,8 @@ export async function showSettings({ settings = {}, providers = [], api }) {
     field('默认跳过权限确认', h('label', { class: 'check' }, permChk, h('span', {}, '新建会话时默认勾选'))),
     field('自动恢复会话', h('label', { class: 'check' }, autoResumeChk, h('span', {}, '启动时把上次跑着的会话接回来（对话不断）')),
       '关掉的话，重开应用后要手动点一下会话才能继续'),
+    field('桌面提醒', h('label', { class: 'check' }, desktopAlertsChk, h('span', {}, '后台会话完成 / 需要确认时：提示音 + 任务栏闪烁 + 标题角标')),
+      '关掉就只剩界面里的「完成 / 待确认」角标，不响也不闪'),
     h('div', { class: 'sep-line' }),
     importHost,
     h('div', { class: 'sep-line' }),
@@ -609,6 +616,7 @@ export async function showSettings({ settings = {}, providers = [], api }) {
       effort: state.effort,
       skipPermissions: state.skipPermissions,
       autoResume: state.autoResume,
+      desktopAlerts: state.desktopAlerts,
       mobile: {
         ...mState,
         port: Number(mState.port) || 8777,

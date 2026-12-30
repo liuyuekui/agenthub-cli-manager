@@ -664,3 +664,24 @@ Rust 的 `Mutex` 在持锁线程 panic 后被标记 poisoned，之后每次 `loc
 - **`syncList` 排序修复**：容器里的非复用节点（置顶区 `.pin-bar`、退场中的行）不参与 cursor 推进，数据项不会再插到置顶区前面。
 - **空状态**：`.empty-hint` 统一样式（居中 / 次级色 / 26px 留白 / 可放按钮）；侧栏 `sidebarEmpty()` 走 `syncList` 的 `empty` key。
 - **弹窗布局**：`.dialog` display:flex 列 + `overflow:hidden`；`h2/.sub/.foot` 不收缩；`.form` 自己滚。
+
+## 12. 0.7.0 活动时间线 + 会话栏工作状态（2026-12-30）
+
+- **甘特图（`timeline.js`）**：摘要条 `.tl-stats`（会话数 / 运行中 / 待确认 / 累计活跃 / 最长）；
+  行结构 `[.tl-dot 状态点][.tl-name 名称+模型·供应商][.tl-track 分段条][.tl-dur 时长]`；
+  轴与网格对齐：`.tl-axis { margin-left:220px; margin-right:82px }`，`.tl-grid` 同偏移画竖网格线和
+  `.tl-now-line`「现在」线；分段条 `.tl-bar` 内嵌 `.tl-bar-txt` 模型名（窄条 overflow 裁掉），
+  运行中最后一段加 `.live`（条尾 `.cap` 呼吸）；`opts.onSelect` 点行打开会话。
+- **会话栏状态**：`isHot(s)` = 运行中且 6 秒内有输出（`data` 事件里本地更新 `lastActivityAt`）；
+  `itemClass` 输出 `active / unread / done / needs / hot`；`dotClass` 输出 `running / pending / exited`；
+  `.work-ind` 三根跳动竖条；`.state-chip.done|needs` 角标；`.gl-live` 分组「有人在跑」小绿点；
+  `startWorkTicker()` 每 1.5 秒只改行 class（不重建 DOM）。
+- **完成提醒**：`remote.rs handle_hook` 额外 `app.emit("hook:event", {kind, sessionId(AgentHub id),
+  cliSessionId, title, text, at})`；`tauri-api.js` 暴露 `api.hooks.onEvent` / `api.app.attention`；
+  `main.js onHookEvent`：Stop 且不在看 → `state.done.add(id)` + `alertSession('done')`；
+  PermissionRequest → `alertSession('needs')`。`alertSession` = toast + `playAlertSound`（WebAudio
+  合成，无音频文件）+ `requestUserAttention`（未聚焦时）+ `updateTitleBadge()`（`(N) AgentHub`）。
+  清掉时机：`selectSession`、`data` 新输出、窗口 `focus`（只清当前选中）、`removed`。
+- **审批清理**：`SessionManager::write` 只在非焦点上报序列（`\x1b[I` / `\x1b[O`）时清
+  `pending_approval`，避免 xterm 聚焦握手误清。
+- **设置**：`desktopAlerts`（默认 true，store.rs DEFAULT_SETTINGS + 设置弹窗复选框）。

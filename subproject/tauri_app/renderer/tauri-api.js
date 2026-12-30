@@ -126,6 +126,22 @@
     app: {
       onCloseRequested: (cb) => listen('close:requested', cb),
       exit: () => invoke('app_exit', null),
+      // 请求任务栏提醒（1 = 持续闪烁直到窗口被激活，2 = 闪一下）
+      attention: (kind) => {
+        try {
+          const winNs = (window.__TAURI__ && window.__TAURI__.window) || {};
+          const win = typeof winNs.getCurrentWindow === 'function' ? winNs.getCurrentWindow() : null;
+          if (win && typeof win.requestUserAttention === 'function') {
+            return Promise.resolve(win.requestUserAttention(kind || 1)).catch(() => null);
+          }
+        } catch (_) { /* ignore */ }
+        return Promise.resolve(null);
+      },
+    },
+
+    // 后端的 Claude Code hook 事件（Stop / PermissionRequest / Notification）→ 桌面提醒
+    hooks: {
+      onEvent: (cb) => listen('hook:event', cb),
     },
 
     clipboard: {

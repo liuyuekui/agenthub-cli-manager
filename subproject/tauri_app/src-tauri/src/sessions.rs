@@ -1020,8 +1020,15 @@ impl SessionManager {
         let Some(idx) = self.sessions.iter().position(|s| s.id == id) else {
             return false;
         };
-        // 用户往终端里敲了东西（包括手机上的「允许 / 拒绝」）→ 待审批状态作废
-        let had_pending = self.sessions[idx].pending_approval.is_some();
+        // 用户往终端里敲了东西（包括手机上的「允许 / 拒绝」）→ 待审批状态作废。
+        // 但 xterm 的焦点上报序列（\x1b[I / \x1b[O）不算用户输入 —— 终端聚焦 / 恢复会话时
+        // 会自动补发，要是把它也当成「用户已经答了」，审批条和待确认角标就会莫名消失。
+        let is_focus_report = !data.is_empty()
+            && data.contains("\x1b[")
+            && data
+                .split("\x1b[")
+                .all(|p| p.is_empty() || p == "I" || p == "O");
+        let had_pending = !is_focus_report && self.sessions[idx].pending_approval.is_some();
         if had_pending {
             self.sessions[idx].pending_approval = None;
         }

@@ -334,6 +334,19 @@ impl RemoteCtx {
         }
 
         let at = now_ms();
+        // 桌面端也要知道 hook 事件（完成提醒 / 待确认提醒）：单独 emit 给前端，手机推送开关不影响它
+        let hub_id = s.as_ref().map(|v| jstr(v, "id")).unwrap_or_default();
+        let _ = self.app.emit(
+            "hook:event",
+            json!({
+                "kind": kind,
+                "sessionId": hub_id,
+                "cliSessionId": session_id,
+                "title": title,
+                "text": text,
+                "at": at
+            }),
+        );
         self.broadcast(
             "hook",
             json!({ "kind": kind, "sessionId": session_id, "title": title, "text": text, "at": at, "pushed": push }),

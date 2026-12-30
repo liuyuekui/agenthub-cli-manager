@@ -55,6 +55,8 @@ fn default_settings() -> Value {
         "terminalFontSize": 13,
         // 启动时自动恢复上次跑着的会话（把对话接上）
         "autoResume": true,
+        // 桌面提醒：后台会话完成 / 待确认时的提示音 + 任务栏闪烁 + 标题角标
+        "desktopAlerts": true,
         // 侧栏宽度（可拖动调整）
         "sidebarWidth": 320
     })

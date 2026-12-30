@@ -357,10 +357,17 @@ try {
         const rd = dlgEl.getBoundingClientRect();
         const footVisible = rf.bottom <= rd.bottom + 1 && rf.top >= rd.top - 1;
         // P1/P2：强调色预设点击即预览（写 data-accent）、分段页签、运行状态胶囊
-        const accentBefore = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim();
-        const violetBtn = [...document.querySelectorAll('#dlg-form .seg button')].find(b => b.textContent.includes('紫'));
-        if (violetBtn) violetBtn.click();
-        const accentAfter = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim();
+        const readAccent = () => getComputedStyle(document.documentElement).getPropertyValue('--accent').trim();
+        const accentBefore = readAccent();
+        const segBtns = [...document.querySelectorAll('#dlg-form .seg button')];
+        const violetBtn = segBtns.find(b => b.textContent.includes('紫')) || segBtns[0];
+        violetBtn.click();
+        if (readAccent() === accentBefore) {
+          // 当前本来就是紫色（真实配置里存过）：改点青色预设
+          const tealBtn = segBtns.find(b => b.textContent.includes('青'));
+          if (tealBtn) tealBtn.click();
+        }
+        const accentAfter = readAccent();
         const accentDs = document.documentElement.dataset.accent || '';
         delete document.documentElement.dataset.accent;
         const segTabs = !!document.querySelector('.tabs .seg-tabs');
@@ -378,7 +385,8 @@ try {
         !!(setTest.colorScheme === 'dark' && setTest.sbSW !== 'thin' && setTest.emptyHintStyled && setTest.dlgFlex === 'column' && setTest.footVisible),
         JSON.stringify({ cs: setTest.colorScheme, sb: setTest.sbSW, eh: setTest.emptyHintStyled, flex: setTest.dlgFlex, foot: setTest.footVisible }));
       check('P1/P2：强调色预设即时预览 / 分段页签 / 运行状态胶囊',
-        !!(setTest.accentBefore && setTest.accentAfter && setTest.accentBefore !== setTest.accentAfter && setTest.accentDs === 'violet'
+        !!(setTest.accentBefore && setTest.accentAfter && setTest.accentBefore !== setTest.accentAfter
+          && ['violet', 'teal'].includes(setTest.accentDs)
           && setTest.segTabs && setTest.activeTabRadius && setTest.activeTabRadius !== '0px' && setTest.tbChip),
         JSON.stringify({ before: setTest.accentBefore, after: setTest.accentAfter, ds: setTest.accentDs, seg: setTest.segTabs, radius: setTest.activeTabRadius, chip: setTest.tbChip }));
 
@@ -433,6 +441,28 @@ try {
       })()`);
       check('侧栏空状态不堆积（重绘多次只 1 条、带按钮、有会话后消失）',
         !!(emptyTest.n === 1 && emptyTest.hasBtn && emptyTest.after === 0), JSON.stringify(emptyTest));
+
+      // 时间线甘特图：摘要条 / 行状态点 / 时长 / 网格线 / 现在线
+      const tlTest = await ev(`(async () => {
+        const A = window.__agenthub;
+        A.switchView('timeline');
+        await new Promise(r => setTimeout(r, 150));
+        const res = {
+          stats: !!document.querySelector('.tl-stats'),
+          statChips: document.querySelectorAll('.tl-stat').length,
+          rows: document.querySelectorAll('.tl-row').length,
+          dots: document.querySelectorAll('.tl-dot').length,
+          dur: !!document.querySelector('.tl-dur'),
+          grid: !!document.querySelector('.tl-grid'),
+          nowLine: !!document.querySelector('.tl-now-line'),
+        };
+        A.switchView('sessions');
+        await new Promise(r => setTimeout(r, 120));
+        return res;
+      })()`);
+      check('时间线甘特图：摘要 / 行状态点 / 时长 / 网格线 / 现在线',
+        !!(tlTest.stats && tlTest.statChips >= 3 && tlTest.rows >= 1 && tlTest.dots >= 1 && tlTest.dur && tlTest.grid && tlTest.nowLine),
+        JSON.stringify(tlTest));
 
       await ev(`window.api.sessions.write(${JSON.stringify(sid)}, "echo hello_agenthub_tauri\\r")`);
       const out2 = await waitFor(async () => {
@@ -743,16 +773,24 @@ try {
       });
       await sleep(250);
       const withPending = (await ev('window.api.sessions.list()')).find((x) => x.id === csid);
+      const pendingUi = await ev(`({
+        needsChips: document.querySelectorAll('#sidebar-list .state-chip.needs').length,
+        workInds: document.querySelectorAll('#sidebar-list .work-ind').length,
+      })`);
       await httpJson('/api/hook', {
         method: 'POST', headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ hook_event_name: 'Stop', session_id: csv && csv.cliSessionId, last_assistant_message: 'done' }),
       });
       await sleep(250);
       const afterStop = (await ev('window.api.sessions.list()')).find((x) => x.id === csid);
+      const clearedNeeds = await ev(`document.querySelectorAll('#sidebar-list .state-chip.needs').length`);
       check('PermissionRequest → pendingApproval，Stop 清除',
         !!(permHook.ok && withPending && withPending.pendingApproval && withPending.pendingApproval.tool === 'Bash'
           && withPending.pendingApproval.summary === 'rm -rf /tmp/e2e' && afterStop && !afterStop.pendingApproval),
         JSON.stringify({ pending: withPending && withPending.pendingApproval, cleared: afterStop && !afterStop.pendingApproval }).slice(0, 160));
+      check('侧栏工作状态：待确认角标 / 工作中指示条（Stop 后消失）',
+        !!(pendingUi.needsChips >= 1 && pendingUi.workInds >= 1 && clearedNeeds === 0),
+        JSON.stringify({ pendingUi, clearedNeeds }));
       if (csid) {
         await ev(`window.api.sessions.stop(${JSON.stringify(csid)})`);
         await sleep(400);

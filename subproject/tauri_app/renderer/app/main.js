@@ -39,6 +39,8 @@ const state = {
   chatCache: new Map(),
   /** 后台会话来了新输出但还没切过去：sessionId -> true */
   unread: new Set(),
+  /** 后台会话这一轮做完了（Claude 的 Stop hook）但用户还没点开看：显示「✓ 完成」并提醒 */
+  done: new Set(),
   /** CLI 还没起来时打进去的字：sessionId -> 攒着的字符 */
   pendingWrites: new Map(),
   /** 侧栏里折叠起来的工作区分组（纯界面偏好，存 localStorage） */
@@ -166,7 +168,16 @@ async function init() {
   bootAnimation();
 
   api.sessions.onEvent(onSessionEvent);
+  if (api.hooks && api.hooks.onEvent) api.hooks.onEvent(onHookEvent);
   api.push.onResult((r) => { if (r && !r.ok) toast(r.msg); });
+  startWorkTicker();
+  // 回到窗口：正在看的那个会话如果刚才被标了「完成」，清掉角标
+  window.addEventListener('focus', () => {
+    if (state.activeId && state.done.delete(state.activeId)) {
+      updateTitleBadge();
+      renderSidebar();
+    }
+  });
 
   // 有会话在跑时点关闭：后端会拦下来，这里确认后再放行
   api.app.onCloseRequested(async (p) => {
@@ -514,6 +525,156 @@ function answerApproval(s, allow) {
   api.sessions.write(s.id, allow ? '\r' : '\x1b');
 }
 
+/* ------------------------------------------------------------------ */
+/* 侧栏工作状态 / 完成提醒                                              */
+/* ------------------------------------------------------------------ */
+
+/** 最近 6 秒有输出 = 正在干活（hot）：整行扫光 + 指示条加速 */
+function isHot(s) {
+  return !!(s && s.status === 'running' && (Date.now() - (s.lastActivityAt || 0)) < 6000);
+}
+
+/** 行 class：选中 / 未读 / 完成 / 待确认 / 正在输出 */
+function itemClass(s) {
+  const done = state.done.has(s.id);
+  return 'item'
+    + (s.id === state.activeId ? ' active' : '')
+    + ((state.unread.has(s.id) && !done) ? ' unread' : '')
+    + (done ? ' done' : '')
+    + (s.pendingApproval ? ' needs' : '')
+    + (isHot(s) ? ' hot' : '');
+}
+
+/** 状态点：运行中 / 待确认（琥珀，更急） / 退出 */
+function dotClass(s) {
+  if (s.pendingApproval) return 'dot pending';
+  return 'dot ' + s.status;
+}
+
+/** 行内状态角标：待确认优先，其次完成 */
+function stateChip(s) {
+  if (s.pendingApproval) {
+    return h('span', { class: 'state-chip needs', title: 'Claude 在等你确认：' + (s.pendingApproval.tool || '') }, '待确认');
+  }
+  if (state.done.has(s.id)) {
+    return h('span', { class: 'state-chip done', title: '这一轮已经做完，点开看看' }, '✓ 完成');
+  }
+  return null;
+}
+
+/** 「正在工作」的三根跳动小竖条 */
+function workIndicator() {
+  return h('span', { class: 'work-ind', title: '正在工作' }, h('i'), h('i'), h('i'));
+}
+
+/** 更新时原地同步行内的工作指示与状态角标（不动其它内容） */
+function syncRowIndicators(el, s) {
+  const t1 = el.querySelector('.t1');
+  if (!t1) return;
+  const oldInd = t1.querySelector('.work-ind');
+  if (oldInd) oldInd.remove();
+  const oldChip = t1.querySelector('.state-chip');
+  if (oldChip) oldChip.remove();
+  const anchor = t1.querySelector('.launch-row');
+  if (s.status === 'running') t1.insertBefore(workIndicator(), anchor);
+  const chip = stateChip(s);
+  if (chip) t1.insertBefore(chip, anchor);
+}
+
+/** 每 1.5 秒刷一遍「hot」（正在输出）状态：只改 class，不重建 DOM */
+function startWorkTicker() {
+  setInterval(() => {
+    if (state.view !== 'sessions' && state.view !== 'projects') return;
+    document.querySelectorAll('#sidebar-list .item[data-sid]').forEach((el) => {
+      const s = state.sessions.get(el.dataset.sid);
+      if (!s) return;
+      const hot = isHot(s);
+      if (el.classList.contains('hot') !== hot) el.classList.toggle('hot', hot);
+    });
+  }, 1500);
+}
+
+/** 标题角标：有「完成 / 待确认」没看的会话时显示在标题上（任务栏 hover 也能看到） */
+function updateTitleBadge() {
+  let total = state.done.size;
+  for (const s of state.sessions.values()) {
+    if (s.pendingApproval && s.id !== state.activeId) total += 1;
+  }
+  document.title = total > 0 ? `(${total}) AgentHub` : 'AgentHub';
+}
+
+let audioCtx = null;
+/** 纯 WebAudio 合成提示音：完成 = 上行两音；待确认 = 短促两下（不依赖音频文件） */
+function playAlertSound(kind) {
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    if (!audioCtx) audioCtx = new AC();
+    if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+    const t0 = audioCtx.currentTime + 0.01;
+    const notes = kind === 'done' ? [[880, 0], [1318.5, 0.12]] : [[659.3, 0], [659.3, 0.18]];
+    for (const [freq, dt] of notes) {
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = 'sine';
+      osc.frequency.value = freq;
+      gain.gain.setValueAtTime(0.0001, t0 + dt);
+      gain.gain.exponentialRampToValueAtTime(0.07, t0 + dt + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dt + 0.24);
+      osc.connect(gain);
+      gain.connect(audioCtx.destination);
+      osc.start(t0 + dt);
+      osc.stop(t0 + dt + 0.26);
+    }
+  } catch (_) { /* 提示音失败不影响功能 */ }
+}
+
+/** 会话在后台完成 / 待确认：toast + 提示音 + 任务栏闪烁（设置里可关） */
+function alertSession(s, kind, text) {
+  const name = s.customName || s.name;
+  toast(`「${name}」${text}`);
+  if (state.settings.desktopAlerts !== false) {
+    playAlertSound(kind);
+    if (!document.hasFocus()) {
+      try { api.app.attention(kind === 'needs' ? 1 : 2); } catch (_) { /* ignore */ }
+    }
+  }
+  updateTitleBadge();
+}
+
+function findSessionForHook(evt) {
+  if (evt && evt.sessionId) {
+    const s = state.sessions.get(evt.sessionId);
+    if (s) return s;
+  }
+  if (evt && evt.cliSessionId) {
+    for (const s of state.sessions.values()) {
+      if (s.cliSessionId && s.cliSessionId === evt.cliSessionId) return s;
+    }
+  }
+  return null;
+}
+
+/** 后端 hook 事件（Claude Code 的 Stop / PermissionRequest / Notification）→ 桌面提醒 */
+function onHookEvent(evt) {
+  if (!evt) return;
+  const kind = evt.kind || '';
+  const s = findSessionForHook(evt);
+  if (!s) return;
+  const looking = s.id === state.activeId && document.hasFocus();
+  if (kind === 'Stop') {
+    if (looking) return;                 // 正看着它，不用提醒
+    state.done.add(s.id);
+    renderSidebar();
+    alertSession(s, 'done', '完成了本轮');
+    return;
+  }
+  if (kind === 'PermissionRequest') {
+    if (looking) return;                 // 界面里已有终端顶部的审批条
+    alertSession(s, 'needs', '在等你确认');
+  }
+}
+
 /**
  * 十六进制颜色 → rgba（模型色点用淡色，不抢备注的暖色）
  */
@@ -586,6 +747,10 @@ function onSessionEvent(evt) {
     if (sd) {
       state.chatCache.delete(`${evt.id}:${sd.cliSessionId}`);
       state.overviewCache.delete(`ov:${evt.id}:${sd.cliSessionId}`);
+      // 本地更新「最后活动时间」：侧栏的工作动效（整行扫光 / 指示条加快）靠它判断「正在输出」
+      sd.lastActivityAt = Date.now();
+      // 又出输出了 → 之前「完成」的状态作废
+      if (state.done.delete(evt.id)) updateTitleBadge();
     }
     // 后台会话来了输出 → 侧栏标一个「未读」，切过去才消
     // （多开几个会话时，没有这个提示根本不知道后台那个跑完了）
@@ -620,6 +785,8 @@ function onSessionEvent(evt) {
     state.overviewCache.delete(`ov:${evt.id}:${s ? s.cliSessionId : ''}`);
     state.subagents.delete(evt.id);
     state.subagentAt.delete(evt.id);
+    state.done.delete(evt.id);
+    updateTitleBadge();
     terms.dispose(evt.id);
     if (state.activeId === evt.id) {
       state.activeId = state.order[state.order.length - 1] || null;
@@ -650,6 +817,7 @@ function upsertSession(session) {
   renderSidebar();
   renderHead();
   renderStatus();
+  updateTitleBadge();
   if (session.id === state.activeId) {
     if (state.view === 'timeline') renderMain();
     else if (state.tab === 'overview') renderMain();
@@ -710,6 +878,7 @@ function renderSidebar() {
       const ordered = group.slice().sort((a, b) => (a.startedAt || 0) - (b.startedAt || 0));
       const collapsed = state.collapsedGroups.has(dir);
       const hasUnread = ordered.some((s) => state.unread.has(s.id));
+      const anyRunning = ordered.some((s) => s.status === 'running');
       // 组标题（可点击折叠 / 展开）
       const label = h('div', {
         class: 'group-label' + (collapsed ? ' collapsed' : ''),
@@ -724,6 +893,7 @@ function renderSidebar() {
         h('span', { class: 'gl-name' }, workspaceLabel(dir)),
         pinnedOf(dir) ? h('span', { class: 'gl-pin', title: '已置顶' }, '★') : null,
         h('span', { class: 'gl-count' }, String(ordered.length)),
+        anyRunning ? h('span', { class: 'gl-live', title: '这个工作区里有会话正在工作' }) : null,
         collapsed && hasUnread ? h('span', { class: 'gl-unread', title: '折叠的组里有未读输出' }) : null);
       const toggle = () => {
         if (state.collapsedGroups.has(dir)) state.collapsedGroups.delete(dir);
@@ -960,20 +1130,26 @@ function sessionEntry(s, ctx = {}) {
   const note = String(s.note || '').trim();
   const pathTail = pathTailLabel(s.cwd);
   const item = h('button', {
-    class: 'item' + (s.id === state.activeId ? ' active' : '') + (state.unread.has(s.id) ? ' unread' : ''),
+    class: itemClass(s),
     title: [
       s.cwd,
       '工具：' + (TOOL_META[s.tool] ? TOOL_META[s.tool].label : s.tool),
       s.model ? '模型：' + s.model : '',
       note ? '备注：' + note : '',
       '启动：' + (s.startedAt ? new Date(s.startedAt).toLocaleString('zh-CN') : '—'),
+      s.pendingApproval ? '待确认：' + (s.pendingApproval.tool || '工具') : '',
+      state.done.has(s.id) ? '这一轮已完成，点开查看' : '',
     ].filter(Boolean).join('\n'),
     dataset: { sid: s.id, flipKey: 's:' + s.id },
   },
-    h('span', { class: 'dot ' + s.status }),
+    h('span', { class: dotClass(s) }),
     h('span', { class: 'body-txt' },
       h('span', { class: 't1' },
         h('span', { class: 't1-name' }, s.customName || s.name),
+        // 「正在工作」跳动指示条（仅运行中）
+        s.status === 'running' ? workIndicator() : null,
+        // 「✓ 完成 / 待确认」角标
+        stateChip(s),
         // 启动图标：悬停才显现（平时右侧留白，主行更干净）
         launchIcons(s.cwd, s.supplierId, s.model)),
       // 副行：备注优先（最有辨识度）；没有备注才显示相对路径
@@ -1011,12 +1187,12 @@ function sessionEntry(s, ctx = {}) {
     update: (el, fresh) => {
       // 用最新的会话数据（闭包里的 s 是渲染时的旧对象，改名/换模型后要跟上）
       const s = fresh || cur;
-      // 状态 / 选中 / 未读：只改 class，不动内容
-      el.className = 'item'
-        + (s.id === state.activeId ? ' active' : '')
-        + (state.unread.has(s.id) ? ' unread' : '');
+      // 状态 / 选中 / 未读 / 完成 / 待确认 / 正在输出：只改 class，不动内容
+      el.className = itemClass(s);
       const dot = el.querySelector('.dot');
-      if (dot) dot.className = 'dot ' + s.status;
+      if (dot) dot.className = dotClass(s);
+      // 工作指示条 + 状态角标（运行状态、待确认、完成 变了要同步）
+      syncRowIndicators(el, s);
       // 自定义名（重命名后即时生效）
       const nm = el.querySelector('.t1-name');
       if (nm) nm.textContent = s.customName || s.name;
@@ -1517,6 +1693,7 @@ function renderMain() {
         renderMain();
       },
       onRefresh: () => renderMain(),
+      onSelect: (id) => openSession(id),
     });
     return;
   }
@@ -1692,8 +1869,10 @@ function flushPendingWrites(sessionId) {
 
 function selectSession(id, opts = {}) {
   state.activeId = id;
-  // 切到哪个会话，哪个会话的「未读」就清掉
+  // 切到哪个会话，哪个会话的「未读 / 完成」就清掉
   state.unread.delete(id);
+  state.done.delete(id);
+  updateTitleBadge();
   renderSidebar();
   renderHead();
   renderStatus();
