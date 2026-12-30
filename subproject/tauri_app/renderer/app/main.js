@@ -37,8 +37,6 @@ const state = {
   info: null,
   ime: 'idle',
   chatCache: new Map(),
-  /** 后台会话来了新输出但还没切过去：sessionId -> true */
-  unread: new Set(),
   /** 后台会话这一轮做完了（Claude 的 Stop hook）但用户还没点开看：显示「✓ 完成」并提醒 */
   done: new Set(),
   /** CLI 还没起来时打进去的字：sessionId -> 攒着的字符 */
@@ -546,13 +544,12 @@ function isHot(s) {
   return !!(s && s.status === 'running' && (Date.now() - (s.lastActivityAt || 0)) < 6000);
 }
 
-/** 行 class：选中 / 未读 / 完成 / 待确认 / 正在输出 */
+/** 行 class：选中 / 运行中 / 完成 / 待确认 / 正在输出 */
 function itemClass(s) {
   const done = state.done.has(s.id);
   return 'item'
     + (s.id === state.activeId ? ' active' : '')
     + (s.status === 'running' ? ' running' : '')
-    + ((state.unread.has(s.id) && !done) ? ' unread' : '')
     + (done ? ' done' : '')
     + (s.pendingApproval ? ' needs' : '')
     + (isHot(s) ? ' hot' : '');
@@ -564,16 +561,13 @@ function railClass(s) {
   return 'rail ' + (s.status === 'running' ? 'running' : 'exited');
 }
 
-/** 行内状态文字标签：待确认 > 完成 > 未读（运行中不加标签，只靠细轨流光；退出行无标签） */
+/** 行内状态文字标签：待确认 > 完成（运行中不加标签，只靠细轨流光；退出行无标签） */
 function stateChip(s) {
   if (s.pendingApproval) {
     return h('span', { class: 'state-chip needs', title: 'Claude 在等你确认：' + (s.pendingApproval.tool || '') }, '待确认');
   }
   if (state.done.has(s.id)) {
     return h('span', { class: 'state-chip done', title: '这一轮已经做完，点开看看' }, '✓ 完成');
-  }
-  if (state.unread.has(s.id)) {
-    return h('span', { class: 'state-chip unread', title: '后台有新输出，点开看看' }, '未读');
   }
   return null;
 }
@@ -764,15 +758,6 @@ function onSessionEvent(evt) {
       // 又出输出了 → 之前「完成」的状态作废
       if (state.done.delete(evt.id)) updateTitleBadge();
     }
-    // 后台会话来了输出 → 侧栏标一个「未读」，切过去才消
-    // （多开几个会话时，没有这个提示根本不知道后台那个跑完了）
-    // 不再只在 sessions 视图才记：在看用量/供应商页时后台跑完了，回会话列表也能看到未读。
-    if (evt.id !== state.activeId) {
-      if (!state.unread.has(evt.id)) {
-        state.unread.add(evt.id);
-        if (state.view === 'sessions') renderSidebar();
-      }
-    }
     return;
   }
   if (evt.type === 'update') {
@@ -889,7 +874,6 @@ function renderSidebar() {
       // 同目录的会话按启动时间排序：老的在上，新的在下
       const ordered = group.slice().sort((a, b) => (a.startedAt || 0) - (b.startedAt || 0));
       const collapsed = state.collapsedGroups.has(dir);
-      const hasUnread = ordered.some((s) => state.unread.has(s.id));
       // 组标题（可点击折叠 / 展开）
       const label = h('div', {
         class: 'group-label' + (collapsed ? ' collapsed' : ''),
@@ -903,8 +887,7 @@ function renderSidebar() {
         // 组标题用工作区名（自定义别名优先，否则目录 basename），不是一长串路径
         h('span', { class: 'gl-name' }, workspaceLabel(dir)),
         pinnedOf(dir) ? h('span', { class: 'gl-pin', title: '已置顶' }, '★') : null,
-        // 折叠的组里有未读 → 计数 pill 变蓝（不再单独点一颗蓝点）
-        h('span', { class: 'gl-count' + (collapsed && hasUnread ? ' has-unread' : ''), title: collapsed && hasUnread ? '折叠的组里有未读输出' : '' }, String(ordered.length)));
+        h('span', { class: 'gl-count' }, String(ordered.length)));
       const toggle = () => {
         if (state.collapsedGroups.has(dir)) state.collapsedGroups.delete(dir);
         else state.collapsedGroups.add(dir);
@@ -1195,11 +1178,11 @@ function sessionEntry(s, ctx = {}) {
     update: (el, fresh) => {
       // 用最新的会话数据（闭包里的 s 是渲染时的旧对象，改名/换模型后要跟上）
       const s = fresh || cur;
-      // 状态 / 选中 / 未读 / 完成 / 待确认 / 正在输出：只改 class，不动内容
+      // 状态 / 选中 / 完成 / 待确认 / 正在输出：只改 class，不动内容
       el.className = itemClass(s);
       const rail = el.querySelector('.rail');
       if (rail) rail.className = railClass(s);
-      // 状态细轨 + 状态文字标签（运行状态、待确认、完成、未读 变了要同步）
+      // 状态细轨 + 状态文字标签（运行状态、待确认、完成 变了要同步）
       syncRowIndicators(el, s);
       // 自定义名（重命名后即时生效）
       const nm = el.querySelector('.t1-name');
@@ -1879,8 +1862,7 @@ function flushPendingWrites(sessionId) {
 
 function selectSession(id, opts = {}) {
   state.activeId = id;
-  // 切到哪个会话，哪个会话的「未读 / 完成」就清掉
-  state.unread.delete(id);
+  // 切到哪个会话，哪个会话的「完成」状态就清掉
   state.done.delete(id);
   updateTitleBadge();
   renderSidebar();

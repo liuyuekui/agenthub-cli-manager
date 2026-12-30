@@ -164,7 +164,7 @@ try {
     // 4. 事件监听
     await ev('window.__tauriEvents = []; window.api.sessions.onEvent(e => window.__tauriEvents.push(e && e.type)); "ok"');
 
-    // 4.1 动效层：呼吸点 / 未读角标 / 侧栏增量 / 命令面板 / 搜索 / 骨架屏
+    // 4.1 动效层：呼吸 / 状态细轨流光 / 侧栏增量 / 命令面板 / 搜索 / 骨架屏
     const motion = await ev(`(() => {
       const css = [...document.styleSheets].flatMap(s => { try { return [...s.cssRules].map(r => r.cssText); } catch { return []; } }).join('\\n');
       return {
@@ -174,15 +174,16 @@ try {
         shimmer: css.includes('@keyframes shimmer'),
         palette: css.includes('.palette-mask'),
         searchBox: css.includes('.term-search'),
-        unread: css.includes('.item.unread'),
+        rail: css.includes('.rail.running') && css.includes('@keyframes rail-flow'),
+        unreadCss: css.includes('.item.unread'),
         dimTerm: css.includes('.term-host.focused'),
         unicode11: typeof window.Unicode11Addon === 'object',
         searchAddon: typeof window.SearchAddon === 'object',
       };
     })()`);
-    check('动效层已就位（呼吸/未读/入场/骨架屏/命令面板/搜索）',
+    check('动效层已就位（呼吸/状态细轨/入场/骨架屏/命令面板/搜索；无未读样式）',
       motion.breathe && motion.reducedMotion && motion.rowIn && motion.shimmer &&
-      motion.palette && motion.searchBox && motion.unread && motion.dimTerm,
+      motion.palette && motion.searchBox && motion.rail && !motion.unreadCss && motion.dimTerm,
       JSON.stringify(motion));
     check('xterm unicode11 + search addon 已加载', motion.unicode11 && motion.searchAddon,
       `unicode11=${motion.unicode11} search=${motion.searchAddon}`);
@@ -274,28 +275,20 @@ try {
         renameRes.ok && renameRes.shown === '自测改名' && renameRes.restored === renameRes.before,
         JSON.stringify(renameRes));
 
-      // 未读：文字标签「未读」（不是行尾蓝点）；行首是状态细轨而不是圆点
-      const unreadRes = await ev(`(async () => {
-        const A = window.__agenthub;
+      // 「未读」显示已整体移除：没有未读标签 / unread 类 / 蓝点；行首是状态细轨而不是圆点
+      const noUnread = await ev(`(() => {
         const row = document.querySelector('#sidebar-list [data-sid="${sid}"]');
-        if (!row) return { ok: false, why: 'no row' };
-        A.state.unread.add(${JSON.stringify(sid)});
-        A.renderSidebar();
-        await new Promise(r => setTimeout(r, 80));
-        const row2 = document.querySelector('#sidebar-list [data-sid="${sid}"]');
-        const chip = row2 ? row2.querySelector('.state-chip.unread') : null;
-        const after = row2 ? getComputedStyle(row2, '::after') : null;
-        const dotGone = !after || after.content === 'none' || after.display === 'none';
-        const hasRail = !!(row2 && row2.querySelector('.rail'));
-        const hasDot = !!(row2 && row2.querySelector('.dot'));
-        A.state.unread.delete(${JSON.stringify(sid)});
-        A.renderSidebar();
-        await new Promise(r => setTimeout(r, 60));
-        return { ok: true, chip: chip ? chip.textContent : '', dotGone, hasRail, hasDot };
+        return {
+          hasRail: !!(row && row.querySelector('.rail')),
+          hasDot: !!(row && row.querySelector('.dot')),
+          hasChip: !!document.querySelector('#sidebar-list .state-chip.unread'),
+          unreadClassRows: document.querySelectorAll('#sidebar-list .item.unread').length,
+          noUnreadState: !('unread' in window.__agenthub.state),
+        };
       })()`);
-      check('侧栏未读用文字标签「未读」+ 行首状态细轨（无蓝点、无圆点）',
-        !!(unreadRes.ok && unreadRes.chip === '未读' && unreadRes.dotGone && unreadRes.hasRail && !unreadRes.hasDot),
-        JSON.stringify(unreadRes));
+      check('侧栏不再显示「未读」（无未读标签 / 无 unread 类 / 无蓝点；行首细轨、无圆点）',
+        !!(noUnread.hasRail && !noUnread.hasDot && !noUnread.hasChip && noUnread.unreadClassRows === 0 && noUnread.noUnreadState),
+        JSON.stringify(noUnread));
 
       // 自绘弹窗（替代原生 prompt / confirm）+ 定时任务弹窗
       const dlgTest = await ev(`(async () => {

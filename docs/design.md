@@ -689,3 +689,5 @@ Rust 的 `Mutex` 在持锁线程 panic 后被标记 poisoned，之后每次 `loc
 - 0.7.1：去掉 `.work-ind` 小竖条；运行中改为 `.item .dot.running::after` 旋转弧（conic-gradient + radial mask）+ `.ios-group .item.running:not(.hot)::before` 行底色呼吸 + `.ios-group .item.hot::before` 整行扫光。
 
 - 0.7.2（去圆点）：行首 `.rail`（`.exited` 暗短轨 / `.running` 强调色 `rail-flow` 流光、`.hot` 加速 / `.pending` 琥珀流光）；未读不再用 `::after` 蓝点，改为 `.state-chip.unread` 文字标签（与 done/needs 同款）；去掉 `.gl-live` 绿点，`.gl-count.has-unread` 计数 pill 变蓝；标题栏/状态栏运行胶囊去点只留文字（`.tb-chip.on` / `.sb.on` 文字变绿）；去掉 `running:not(.hot)::before` 行底色呼吸。
+
+- 0.7.4：整体移除「未读」显示（`state.unread`、`.item.unread` 样式、未读文字标签、折叠组 `has-unread` 一并删除）——后台状态只保留 细轨流光 / `✓ 完成` / `待确认`。

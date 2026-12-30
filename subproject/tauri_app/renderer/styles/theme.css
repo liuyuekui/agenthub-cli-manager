@@ -1355,25 +1355,6 @@ button, input, select, textarea { font-family: inherit; font-size: inherit; colo
   animation: breathe 1.2s ease-in-out infinite;
 }
 
-/* ---- 未读输出：角标 + 行高亮 ---- */
-.item.unread { background: rgba(79, 140, 255, .07); }
-.item.unread .t1-name { color: #fff; }
-.item.unread::after {
-  content: "";
-  position: absolute;
-  right: 6px;
-  top: 50%;
-  width: 6px; height: 6px;
-  margin-top: -3px;
-  border-radius: 50%;
-  background: var(--accent);
-  box-shadow: 0 0 0 3px rgba(79, 140, 255, .18);
-  animation: breathe 1.8s ease-in-out infinite;
-  pointer-events: none;
-}
-.item.unread .push-btn,
-.item.unread .badge { opacity: 0; }
-
 /* ---- 侧栏行入场 / 退场 ---- */
 @keyframes row-in {
   from { opacity: 0; transform: translateX(-6px); }
@@ -1559,9 +1540,8 @@ button, input, select, textarea { font-family: inherit; font-size: inherit; colo
     transition-duration: .01ms !important;
     scroll-behavior: auto !important;
   }
-  .item .dot.running,
-  .item.unread::after { animation: none; }
-  .item .dot.running { box-shadow: 0 0 0 3px rgba(63, 185, 80, .18); }
+  .item .rail.running,
+  .item .rail.pending { animation: none; }
 }
 
 /* ==================================================================
@@ -1813,15 +1793,6 @@ body.resizing { cursor: col-resize; user-select: none; }
   font-size: 9px;
   font-weight: 600;
   letter-spacing: 0;
-}
-.group-label .gl-unread {
-  flex: 0 0 auto;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--accent);
-  box-shadow: 0 0 0 3px rgba(79, 140, 255, .18);
-  animation: breathe 1.8s infinite;
 }
 
 /* 行内主标题：稍大一点、有字重 */
@@ -2556,21 +2527,6 @@ body { font-variant-numeric: tabular-nums; }
 
 /* 「正在工作」不再额外画符号：安静时只有细轨慢流光（去掉 0.7.1 的整行底色呼吸）；有输出时保留整行扫光 */
 .ios-group .item.running:not(.hot)::before { content: none; display: none; animation: none; }
-
-/* 未读：去掉行尾蓝点，改成和其它状态一样的文字小标签 */
-.item.unread::after { content: none; display: none; animation: none; }
-.state-chip.unread {
-  color: #9ec1ff;
-  background: rgba(79, 140, 255, .14);
-  border: 1px solid rgba(79, 140, 255, .38);
-  animation: chip-pop .32s var(--ease-ios);
-}
-
-/* 折叠组有未读：计数 pill 变蓝（不再另起一颗蓝点） */
-.group-label .gl-count.has-unread {
-  background: var(--accent-bg-strong);
-  color: var(--accent-hi);
-}
 
 /* 标题栏 / 状态栏的运行胶囊：去掉圆点，只留文字（运行时文字变绿） */
 .tb-chip.on { color: #7ee787; border-color: rgba(63, 185, 80, .35); }
