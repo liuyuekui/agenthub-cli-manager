@@ -274,27 +274,39 @@ function wireUi() {
   // 全局快捷键用捕获阶段：否则终端里的 xterm 会先把同一个按键发给 CLI
   // （以前 Ctrl+N 在终端聚焦时会同时「新建会话 + 给 CLI 发 ^N」）。
   document.addEventListener('keydown', (e) => {
-    // 输入法组字时（打完拼音还没选词）不触发快捷键
-    if (e.isComposing || e.keyCode === 229) return;
+    // 输入法组字时（打完拼音还没选词）不触发快捷键。
+    // 注意：不要一看到 keyCode 229 就整体 return —— 中文输入法在「中文模式」下按 Ctrl+= / Ctrl+- 等
+    // 也会带 229，但 e.key / e.code 仍然可用；一刀切会让放大字号这类快捷键在开着输入法时失效。
+    if (e.isComposing) return;
     if (!e.ctrlKey || e.altKey) return;
     // 弹窗开着时不抢快捷键（弹窗自己处理 Esc / Enter）
     const mask = $('#mask');
     if (mask && mask.classList.contains('show')) return;
-    const key = e.key.toLowerCase();
+    const key = String(e.key || '').toLowerCase();
+    const code = e.code || '';
     if (key === 'n') { e.preventDefault(); e.stopPropagation(); newSession(); return; }
-    if (e.key === ',') { e.preventDefault(); e.stopPropagation(); openSettings(); return; }
+    if (key === ',') { e.preventDefault(); e.stopPropagation(); openSettings(); return; }
     if (key === 'k') { e.preventDefault(); e.stopPropagation(); openCommandPalette(); return; }
     // Ctrl+= / Ctrl+- / Ctrl+0：终端字号放大 / 缩小 / 复位
-    if (e.key === '=' || e.key === '+' || e.key === '-' || e.key === '_' || e.key === '0') {
+    // e.key 认不出来时用 e.code 兜底（输入法 / 非美式键盘布局下 e.key 可能是 'Process' 或别的字符）
+    const zoomIn = key === '=' || key === '+' || code === 'Equal' || code === 'NumpadAdd';
+    const zoomOut = key === '-' || key === '_' || code === 'Minus' || code === 'NumpadSubtract';
+    const zoomReset = key === '0' || code === 'Digit0' || code === 'Numpad0';
+    if (zoomIn || zoomOut || zoomReset) {
       e.preventDefault(); e.stopPropagation();
-      if (e.key === '0') zoomTerminal(0);
-      else zoomTerminal(e.key === '-' || e.key === '_' ? -1 : 1);
+      if (zoomReset) zoomTerminal(0);
+      else zoomTerminal(zoomOut ? -1 : 1);
       return;
     }
     // Ctrl+1..6：切换左侧视图（顺序同活动栏）
-    if (/^[1-6]$/.test(e.key)) {
+    let digit = /^[1-6]$/.test(e.key) ? e.key : '';
+    if (!digit) {
+      const m = /^Digit([1-6])$/.exec(code);
+      if (m) digit = m[1];
+    }
+    if (digit) {
       const views = $$('.activity .act').map((b) => b.dataset.view);
-      const v = views[Number(e.key) - 1];
+      const v = views[Number(digit) - 1];
       if (v) { e.preventDefault(); e.stopPropagation(); switchView(v); }
       return;
     }

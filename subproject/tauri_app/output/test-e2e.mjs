@@ -482,6 +482,66 @@ try {
       }, 8000);
       check('PTY 写入 / 回显往返（echo）', !!out2);
 
+      // 真实按键：Ctrl+= / Ctrl+- / Ctrl+0 放大、缩小、复位终端字号（走 CDP Input，经 xterm textarea 冒泡到 document 捕获监听）
+      const pressCtrl = async (key, code, vk) => {
+        const base = { modifiers: 2, key, code, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk };
+        await send('Input.dispatchKeyEvent', Object.assign({ type: 'rawKeyDown' }, base));
+        await send('Input.dispatchKeyEvent', Object.assign({ type: 'keyUp' }, base));
+      };
+      // 让焦点落在终端里（和真实用户一样：按键先经过 xterm 的 textarea，再冒泡/捕获到 document）
+      await ev(`(() => { const ta = document.querySelector('.term-host.focused .xterm-helper-textarea') || document.querySelector('.xterm-helper-textarea'); if (ta) ta.focus(); })()`);
+      await sleep(80);
+      const activeEl = await ev(`(document.activeElement && (document.activeElement.className || document.activeElement.tagName)) || ''`);
+      const z0 = await ev('window.__agenthub.terms.fontSize');
+      await pressCtrl('=', 'Equal', 187);
+      await sleep(150);
+      const z1 = await ev('window.__agenthub.terms.fontSize');
+      await pressCtrl('-', 'Minus', 189);
+      await sleep(150);
+      const z2 = await ev('window.__agenthub.terms.fontSize');
+      await pressCtrl('=', 'Equal', 187);
+      await sleep(150);
+      await pressCtrl('0', 'Digit0', 48);
+      await sleep(150);
+      const z3 = await ev('window.__agenthub.terms.fontSize');
+      check('字号快捷键：Ctrl+= 放大 / Ctrl+- 缩小 / Ctrl+0 复位（真实按键，焦点在终端）',
+        z1 === z0 + 1 && z2 === z0 && z3 === 13, JSON.stringify({ z0, z1, z2, z3, activeEl: String(activeEl).slice(0, 40) }));
+
+      // Ctrl + 滚轮缩放
+      const wheelRes = await ev(`(async () => {
+        const A = window.__agenthub;
+        const host = document.querySelector('.term-host.focused') || document.querySelector('.term-host');
+        if (!host) return { ok: false, why: 'no host' };
+        const before = A.terms.fontSize;
+        host.dispatchEvent(new WheelEvent('wheel', { deltaY: -100, ctrlKey: true, bubbles: true, cancelable: true }));
+        await new Promise(r => setTimeout(r, 100));
+        const up = A.terms.fontSize;
+        host.dispatchEvent(new WheelEvent('wheel', { deltaY: 100, ctrlKey: true, bubbles: true, cancelable: true }));
+        await new Promise(r => setTimeout(r, 100));
+        return { ok: true, before, up, back: A.terms.fontSize };
+      })()`);
+      check('Ctrl+滚轮缩放终端字号', !!(wheelRes.ok && wheelRes.up === wheelRes.before + 1 && wheelRes.back === wheelRes.before),
+        JSON.stringify(wheelRes));
+
+      // 中文输入法在中文模式下按键会带 keyCode 229：Ctrl+= 仍然要能放大字号（不再被一刀切 return 吞掉）
+      const imeKey = await ev(`(async () => {
+        const A = window.__agenthub;
+        const before = A.terms.fontSize;
+        const e = new KeyboardEvent('keydown', { key: '=', code: 'Equal', ctrlKey: true, bubbles: true, cancelable: true });
+        Object.defineProperty(e, 'keyCode', { get: () => 229 });
+        Object.defineProperty(e, 'isComposing', { get: () => false });
+        document.dispatchEvent(e);
+        await new Promise(r => setTimeout(r, 120));
+        const up = A.terms.fontSize;
+        const e0 = new KeyboardEvent('keydown', { key: 'Process', code: 'Digit0', ctrlKey: true, bubbles: true, cancelable: true });
+        Object.defineProperty(e0, 'keyCode', { get: () => 229 });
+        document.dispatchEvent(e0);
+        await new Promise(r => setTimeout(r, 120));
+        return { before, up, reset: A.terms.fontSize };
+      })()`);
+      check('输入法带 keyCode 229 时 Ctrl+= 仍能放大字号（e.code 兜底 + 不整体吞键）',
+        imeKey.up === imeKey.before + 1 && imeKey.reset === 13, JSON.stringify(imeKey));
+
       await ev(`window.api.sessions.note(${JSON.stringify(sid)}, "测试备注", ${JSON.stringify(TEST_DIR)})`);
       const list = await ev('window.api.sessions.list()');
       const sv = list.find((x) => x.id === sid);

@@ -4,6 +4,13 @@
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.7.3] - 2026-12-30
+
+### 修复
+
+- **放大 / 缩小字号的快捷键失灵**：全局快捷键入口原来看到 `keyCode === 229` 就整体 return —— 中文输入法在中文模式下按 `Ctrl+=` / `Ctrl+-` 等也会带 229（但 `e.key` / `e.code` 仍然正常），导致开着输入法时这些快捷键失效。现在只在 `e.isComposing`（真正组字中）时跳过，并为 `Ctrl+=` / `Ctrl+-` / `Ctrl+0`（及 `Ctrl+1..6`）增加 `e.code` 兜底（`Equal` / `Minus` / `Digit0` / `NumpadAdd` …），非美式键盘布局也能用。
+- e2e 75 → 78 项：新增真实按键（焦点在 xterm textarea）的 `Ctrl+= / Ctrl+- / Ctrl+0`、`Ctrl+滚轮`、以及带 `keyCode 229` 的输入法按键用例。
+
 ## [0.7.2] - 2026-12-30
 
 ### 变更
