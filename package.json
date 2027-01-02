@@ -1,6 +1,6 @@
 {
   "name": "agenthub",
-  "version": "0.7.4",
+  "version": "0.7.5",
   "private": true,
   "description": "AgentHub —— 多会话 AI CLI 管理器（Tauri 2 + Rust），把 Claude Code / Codex 并行跑在一个窗口里",
   "license": "MIT",

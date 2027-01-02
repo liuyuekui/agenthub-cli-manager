@@ -374,13 +374,25 @@ try {
         const accentAfter = readAccent();
         const accentDs = document.documentElement.dataset.accent || '';
         delete document.documentElement.dataset.accent;
+        // 皮肤模板（0.7.5 预览）：点 B · Fluent → data-skin=b 且强调色 token 变青蓝；点「默认」还原
+        const findSegBtn = (txt) => [...document.querySelectorAll('#dlg-form .seg button')].find(b => b.textContent.includes(txt));
+        const accentDefault = readAccent();
+        const skinBtnB = findSegBtn('B · Fluent');
+        if (skinBtnB) skinBtnB.click();
+        const skinDs = document.documentElement.dataset.skin || '';
+        const accentSkinB = readAccent();
+        const skinCount = document.querySelectorAll('#dlg-form .seg').length;
+        const defaultBtn = [...document.querySelectorAll('#dlg-form .seg button')].find(b => b.textContent.trim() === '默认');
+        if (defaultBtn) defaultBtn.click();
+        const skinAfterDefault = document.documentElement.dataset.skin || '';
+        const accentBack = readAccent();
         const segTabs = !!document.querySelector('.tabs .seg-tabs');
         const activeTab = document.querySelector('.tabs .tab.active');
         const activeTabRadius = activeTab ? getComputedStyle(activeTab).borderRadius : '';
         const tbChip = !!document.querySelector('#tb-running');
         document.querySelector('#dlg-cancel').click();
         await new Promise(r => setTimeout(r, 120));
-        return { title, maskOpen, hasMcp, hasFw, hasQr, hasOldProvider, colorScheme, sbSW, emptyHintStyled, dlgFlex, footVisible, accentBefore, accentAfter, accentDs, segTabs, activeTabRadius, tbChip };
+        return { title, maskOpen, hasMcp, hasFw, hasQr, hasOldProvider, colorScheme, sbSW, emptyHintStyled, dlgFlex, footVisible, accentBefore, accentAfter, accentDs, skinDs, accentDefault, accentSkinB, skinCount, skinAfterDefault, accentBack, segTabs, activeTabRadius, tbChip };
       })()`);
       check('设置弹窗：旧 provider 字段已移除 + MCP / 防火墙 / 二维码区就位',
         !!(setTest.title === '设置' && setTest.maskOpen && setTest.hasMcp && setTest.hasFw && setTest.hasQr && !setTest.hasOldProvider),
@@ -393,6 +405,10 @@ try {
           && ['violet', 'teal'].includes(setTest.accentDs)
           && setTest.segTabs && setTest.activeTabRadius && setTest.activeTabRadius !== '0px' && setTest.tbChip),
         JSON.stringify({ before: setTest.accentBefore, after: setTest.accentAfter, ds: setTest.accentDs, seg: setTest.segTabs, radius: setTest.activeTabRadius, chip: setTest.tbChip }));
+      check('界面皮肤模板：点 B 写出 data-skin=b（强调色 token 变青蓝），点「默认」还原',
+        !!(setTest.skinCount >= 2 && setTest.skinDs === 'b' && setTest.accentSkinB && setTest.accentDefault
+          && setTest.accentSkinB !== setTest.accentDefault && setTest.skinAfterDefault === '' && setTest.accentBack === setTest.accentDefault),
+        JSON.stringify({ skinDs: setTest.skinDs, a0: setTest.accentDefault, aB: setTest.accentSkinB, back: setTest.accentBack, afterDefault: setTest.skinAfterDefault }));
 
       // 侧栏分组折叠（点组标题收起，再点展开）
       const foldTest = await ev(`(async () => {

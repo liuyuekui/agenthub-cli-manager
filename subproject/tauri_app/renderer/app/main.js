@@ -145,6 +145,7 @@ async function init() {
   state.info = info || {};
   state.tools = state.info.tools || {};
   applyAccent(state.settings.accent);
+  applySkin(state.settings.skin);
 
   // 终端字号：设置里的 terminalFontSize（Ctrl+滚轮 / Ctrl+± 可改，改了会存回去）
   terms.setFontSize(Number(state.settings.terminalFontSize) || 13);
@@ -403,6 +404,13 @@ function applyAccent(name) {
   const v = ['blue', 'violet', 'teal'].includes(name) ? name : 'blue';
   if (v === 'blue') delete document.documentElement.dataset.accent;
   else document.documentElement.dataset.accent = v;
+}
+
+/** 应用界面皮肤模板（a = Liquid Glass / b = Fluent 2 / c = AI-Native / d = Aurora Glass；空 = 默认） */
+function applySkin(name) {
+  const v = ['a', 'b', 'c', 'd'].includes(name) ? name : '';
+  if (v) document.documentElement.dataset.skin = v;
+  else delete document.documentElement.dataset.skin;
 }
 
 /** 工作区分组键：同一个目录写成 C:\x 和 C:/x 要归到一起（小写 + `/` 分隔） */
@@ -2087,7 +2095,12 @@ async function openSettings() {
   const patch = await showSettings({
     settings: state.settings, providers: state.providers, api,
   });
-  if (!patch) return;
+  if (!patch) {
+    // 弹窗里点了预览（强调色 / 皮肤）又取消：恢复成已保存的样子
+    applyAccent(state.settings.accent);
+    applySkin(state.settings.skin);
+    return;
+  }
   state.settings = await api.settings.save(patch);
   // 保存后重新拉一份：settings.save 是浅合并，但 state 里可能有旧值
   state.settings = await api.settings.get();
@@ -2096,6 +2109,7 @@ async function openSettings() {
   state.settings = await api.settings.get();
   state.activeSupplierId = state.settings.activeSupplierId || (state.suppliers[0] && state.suppliers[0].id) || '';
   applyAccent(state.settings.accent);
+  applySkin(state.settings.skin);
   toast('设置已保存');
 }
 

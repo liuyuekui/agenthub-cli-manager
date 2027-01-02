@@ -4,6 +4,18 @@
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.7.5] - 2027-01-02
+
+### 新增
+
+- **界面风格模板预览（四选一）**：设置 →「界面风格（预览）」可在 **默认 / A · Liquid Glass / B · Fluent 2 / C · AI-Native / D · Aurora Glass** 之间切换，点选立即生效、取消弹窗会还原、保存后记住（`settings.skin`）。
+  - 每套模板只换 材质 / 配色 / 圆角 / 字体栈（`theme.css` 的 `:root[data-skin="a|b|c|d"]`），不改布局；供选方向用，定稿后再做完整 Liquid Glass（rim 光边 / 折射 / 排版守门）。
+- e2e 78 → 79 项：新增皮肤模板切换断言（data-skin、强调色 token 变化、点「默认」还原）。
+
+### 修复
+
+- 设置弹窗里点选强调色 / 皮肤预览后点「取消」，会还原成已保存的外观（之前预览会残留）。
+
 ## [0.7.4] - 2026-12-30
 
 ### 变更

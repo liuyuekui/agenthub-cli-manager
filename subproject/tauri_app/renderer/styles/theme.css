@@ -2531,3 +2531,183 @@ body { font-variant-numeric: tabular-nums; }
 /* 标题栏 / 状态栏的运行胶囊：去掉圆点，只留文字（运行时文字变绿） */
 .tb-chip.on { color: #7ee787; border-color: rgba(63, 185, 80, .35); }
 .statusbar .sb.on { color: #7ee787; border-color: rgba(63, 185, 80, .32); }
+
+/* ==================================================================
+   0.7.5 界面皮肤模板（预览用，供选择）
+   data-skin = a Liquid Glass / b Fluent 2 / c AI-Native / d Aurora Glass
+   —— 只换 材质 / 配色 / 圆角 / 字体栈，不动布局；选「默认」即回到当前外观
+   ================================================================== */
+
+/* ---- A · Liquid Glass（Apple 平台材质）：蓝灰底 + 玻璃 chrome + 胶囊按钮 + 大圆角 ---- */
+:root[data-skin="a"] {
+  --bg-0: #0e1118; --bg-1: #0a0d14; --bg-2: #1a1e28; --bg-3: #232836; --bg-4: #2a3144;
+  --line: rgba(255, 255, 255, .09); --line-2: rgba(255, 255, 255, .14); --line-3: rgba(255, 255, 255, .24);
+  --hairline: rgba(255, 255, 255, .08);
+  --fg-0: #f5f6f8; --fg-1: #c3c9d6; --fg-2: #a7aebd; --fg-3: #7c8496;
+  --accent: #4f8cff; --accent-hi: #7aa8ff; --accent-pressed: #3d74e0;
+  --accent-bg: rgba(79, 140, 255, .16); --accent-bg-strong: rgba(79, 140, 255, .26);
+  --accent-line: rgba(79, 140, 255, .45); --accent-glow: rgba(79, 140, 255, .35);
+  --on-accent: #06152e; --brand-2: #7c5cff;
+  --radius-s: 8px; --radius: 12px; --radius-l: 18px;
+  --font: Inter, 'Segoe UI Variable', 'Segoe UI', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif;
+}
+:root[data-skin="a"] .titlebar {
+  background: linear-gradient(180deg, rgba(28, 34, 50, .74), rgba(16, 20, 32, .62));
+  -webkit-backdrop-filter: saturate(180%) blur(28px); backdrop-filter: saturate(180%) blur(28px);
+  border-bottom: 1px solid rgba(255, 255, 255, .14);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .14);
+}
+:root[data-skin="a"] .statusbar { background: rgba(18, 22, 34, .68); border-top-color: rgba(255, 255, 255, .10); }
+:root[data-skin="a"] .sidebar {
+  background: rgba(20, 25, 38, .55);
+  -webkit-backdrop-filter: blur(24px) saturate(160%); backdrop-filter: blur(24px) saturate(160%);
+  border-right-color: rgba(255, 255, 255, .08);
+}
+:root[data-skin="a"] .main {
+  background: radial-gradient(1100px 400px at 70% -12%, rgba(79, 140, 255, .12), transparent 62%), var(--bg-0);
+}
+:root[data-skin="a"] .btn, :root[data-skin="a"] .tb-chip { border-radius: 999px; }
+:root[data-skin="a"] .btn.icon, :root[data-skin="a"] .tabs .tab-search { border-radius: 50%; width: 28px; height: 28px; }
+:root[data-skin="a"] .btn.primary {
+  background: linear-gradient(180deg, var(--accent-hi), var(--accent));
+  color: var(--on-accent);
+  box-shadow: 0 2px 12px var(--accent-glow), inset 0 1px 0 rgba(255, 255, 255, .25);
+}
+:root[data-skin="a"] .ios-group, :root[data-skin="a"] .pin-bar, :root[data-skin="a"] .stat,
+:root[data-skin="a"] .sup-card, :root[data-skin="a"] .ctx-box {
+  border-radius: 16px; border-color: rgba(255, 255, 255, .08);
+  background: var(--bg-2);
+  box-shadow: var(--inner-hi), 0 2px 10px rgba(0, 0, 0, .3);
+}
+:root[data-skin="a"] .ios-group .item.active {
+  background: linear-gradient(90deg, rgba(79, 140, 255, .28), rgba(79, 140, 255, .12) 60%, transparent);
+}
+:root[data-skin="a"] .dialog { border-radius: 20px; border-color: rgba(255, 255, 255, .12); }
+:root[data-skin="a"] .seg-tabs { border-radius: 12px; }
+:root[data-skin="a"] .tabs .tab { border-radius: 9px; }
+
+/* ---- B · Fluent 2（Windows 原生）：中性灰 + 青蓝强调 + 小圆角 + 扁平控件 ---- */
+:root[data-skin="b"] {
+  --bg-0: #17181c; --bg-1: #1b1c20; --bg-2: #25272d; --bg-3: #2e3138; --bg-4: #383c45;
+  --line: rgba(255, 255, 255, .08); --line-2: rgba(255, 255, 255, .12); --line-3: rgba(255, 255, 255, .20);
+  --hairline: rgba(255, 255, 255, .07);
+  --fg-0: #ffffff; --fg-1: #d0d2d8; --fg-2: #a9adb8; --fg-3: #7f8492;
+  --accent: #4cc2ff; --accent-hi: #76d0ff; --accent-pressed: #2ba7e8;
+  --accent-bg: rgba(76, 194, 255, .14); --accent-bg-strong: rgba(76, 194, 255, .24);
+  --accent-line: rgba(76, 194, 255, .45); --accent-glow: rgba(76, 194, 255, .25);
+  --on-accent: #00263a; --brand-2: #60cdff;
+  --radius-s: 4px; --radius: 5px; --radius-l: 8px;
+  --card-shadow: 0 1px 2px rgba(0, 0, 0, .3);
+  --font: 'Segoe UI Variable Text', 'Segoe UI', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif;
+}
+:root[data-skin="b"] .main { background: var(--bg-0); }
+:root[data-skin="b"] .titlebar {
+  background: rgba(37, 39, 45, .9);
+  -webkit-backdrop-filter: blur(24px); backdrop-filter: blur(24px);
+  border-bottom-color: rgba(255, 255, 255, .08);
+  box-shadow: none;
+}
+:root[data-skin="b"] .sidebar { background: var(--bg-1); border-right-color: rgba(255, 255, 255, .07); }
+:root[data-skin="b"] .statusbar { background: rgba(23, 24, 28, .92); }
+:root[data-skin="b"] .btn.primary {
+  background: var(--accent); color: var(--on-accent);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .35);
+}
+:root[data-skin="b"] .btn, :root[data-skin="b"] .tb-chip, :root[data-skin="b"] .seg-tabs, :root[data-skin="b"] .tabs .tab { border-radius: 4px; }
+:root[data-skin="b"] .ios-group, :root[data-skin="b"] .pin-bar, :root[data-skin="b"] .stat,
+:root[data-skin="b"] .sup-card, :root[data-skin="b"] .ctx-box {
+  border-radius: 6px; background: var(--bg-2); box-shadow: none;
+}
+:root[data-skin="b"] .ios-group .item.active { background: rgba(76, 194, 255, .12); box-shadow: inset 3px 0 0 var(--accent); }
+:root[data-skin="b"] .dialog { border-radius: 8px; background: var(--bg-2); }
+:root[data-skin="b"] .brand .logo, :root[data-skin="b"] .welcome-logo { border-radius: 4px; background: linear-gradient(140deg, var(--accent), #60cdff); }
+
+/* ---- C · AI-Native（代理 / 流式感）：深靛底 + 紫→青渐变 + 圆润卡片 ---- */
+:root[data-skin="c"] {
+  --bg-0: #0b0c15; --bg-1: #090a12; --bg-2: #12141f; --bg-3: #191c2b; --bg-4: #22263a;
+  --line: rgba(255, 255, 255, .08); --line-2: rgba(255, 255, 255, .13); --line-3: rgba(255, 255, 255, .22);
+  --hairline: rgba(255, 255, 255, .06);
+  --fg-0: #f2f3f8; --fg-1: #c2c6d8; --fg-2: #a6acc2; --fg-3: #7b82a0;
+  --accent: #8b7bff; --accent-hi: #a99bff; --accent-pressed: #6f5ee8;
+  --accent-bg: rgba(139, 123, 255, .16); --accent-bg-strong: rgba(139, 123, 255, .26);
+  --accent-line: rgba(139, 123, 255, .45); --accent-glow: rgba(139, 123, 255, .35);
+  --on-accent: #0b0725; --brand-2: #22d3ee;
+  --radius-s: 8px; --radius: 12px; --radius-l: 16px;
+  --font: Inter, 'Segoe UI Variable', 'Segoe UI', 'Microsoft YaHei UI', sans-serif;
+}
+:root[data-skin="c"] .main {
+  background:
+    radial-gradient(900px 420px at 78% -12%, rgba(139, 123, 255, .16), transparent 62%),
+    radial-gradient(700px 380px at 6% 108%, rgba(34, 211, 238, .08), transparent 60%),
+    var(--bg-0);
+}
+:root[data-skin="c"] .titlebar {
+  background: linear-gradient(180deg, rgba(20, 22, 38, .82), rgba(11, 12, 21, .66));
+  border-bottom-color: rgba(255, 255, 255, .09);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .08);
+}
+:root[data-skin="c"] .sidebar { background: rgba(12, 14, 24, .62); border-right-color: rgba(255, 255, 255, .07); }
+:root[data-skin="c"] .ios-group, :root[data-skin="c"] .pin-bar, :root[data-skin="c"] .stat,
+:root[data-skin="c"] .sup-card, :root[data-skin="c"] .ctx-box { border-radius: 14px; background: var(--bg-2); }
+:root[data-skin="c"] .ios-group .item.active {
+  background: linear-gradient(90deg, rgba(139, 123, 255, .26), rgba(139, 123, 255, .10) 60%, transparent);
+}
+:root[data-skin="c"] .btn.primary {
+  background: linear-gradient(135deg, var(--accent), #6aa8ff 55%, var(--brand-2));
+  color: #fff;
+  box-shadow: 0 2px 14px rgba(139, 123, 255, .4), var(--inner-hi);
+}
+:root[data-skin="c"] .btn { border-radius: 10px; }
+:root[data-skin="c"] .tb-chip, :root[data-skin="c"] .seg-tabs { border-radius: 10px; }
+:root[data-skin="c"] .dialog { border-radius: 16px; }
+:root[data-skin="c"] .brand .logo, :root[data-skin="c"] .welcome-logo { background: linear-gradient(140deg, var(--accent), var(--brand-2)); }
+
+/* ---- D · Aurora Glass（极光玻璃）：深蓝底 + 紫/青/粉极光 + 半透明玻璃卡片 ---- */
+:root[data-skin="d"] {
+  --bg-0: #070a18; --bg-1: #0a0e20; --bg-2: #12162e; --bg-3: #1a2040; --bg-4: #242b52;
+  --line: rgba(255, 255, 255, .12); --line-2: rgba(255, 255, 255, .18); --line-3: rgba(255, 255, 255, .28);
+  --hairline: rgba(255, 255, 255, .10);
+  --fg-0: #f4f5ff; --fg-1: #c8cdea; --fg-2: #b3bade; --fg-3: #8b92bd;
+  --accent: #8b7bff; --accent-hi: #b3a6ff; --accent-pressed: #6f5ee8;
+  --accent-bg: rgba(124, 92, 255, .2); --accent-bg-strong: rgba(124, 92, 255, .32);
+  --accent-line: rgba(139, 123, 255, .5); --accent-glow: rgba(124, 92, 255, .45);
+  --on-accent: #ffffff; --brand-2: #22d3ee;
+  --radius-s: 8px; --radius: 12px; --radius-l: 16px;
+  --font: Outfit, Inter, 'Segoe UI Variable', 'Segoe UI', 'Microsoft YaHei UI', sans-serif;
+}
+:root[data-skin="d"] .main {
+  background:
+    radial-gradient(760px 520px at 6% -10%, rgba(124, 92, 255, .30), transparent 62%),
+    radial-gradient(800px 520px at 96% 0%, rgba(34, 211, 238, .22), transparent 62%),
+    radial-gradient(680px 520px at 55% 112%, rgba(236, 72, 153, .18), transparent 62%),
+    var(--bg-0);
+}
+:root[data-skin="d"] .sidebar {
+  background: rgba(10, 13, 32, .5);
+  -webkit-backdrop-filter: blur(24px) saturate(150%); backdrop-filter: blur(24px) saturate(150%);
+  border-right-color: rgba(255, 255, 255, .12);
+}
+:root[data-skin="d"] .titlebar {
+  background: linear-gradient(180deg, rgba(22, 26, 56, .78), rgba(10, 13, 30, .6));
+  border-bottom-color: rgba(255, 255, 255, .16);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .16);
+}
+:root[data-skin="d"] .statusbar { background: rgba(10, 13, 30, .68); border-top-color: rgba(255, 255, 255, .12); }
+:root[data-skin="d"] .ios-group, :root[data-skin="d"] .pin-bar, :root[data-skin="d"] .stat,
+:root[data-skin="d"] .sup-card, :root[data-skin="d"] .ctx-box {
+  border-radius: 16px; border-color: rgba(255, 255, 255, .16);
+  background: rgba(18, 22, 46, .58);
+  -webkit-backdrop-filter: blur(18px) saturate(150%); backdrop-filter: blur(18px) saturate(150%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .10), 0 6px 18px rgba(0, 0, 0, .28);
+}
+:root[data-skin="d"] .ios-group .item.active {
+  background: linear-gradient(90deg, rgba(124, 92, 255, .34), rgba(34, 211, 238, .12) 70%, transparent);
+}
+:root[data-skin="d"] .btn.primary {
+  background: linear-gradient(135deg, #7c5cff, #6aa8ff 50%, #22d3ee);
+  color: #fff;
+  box-shadow: 0 2px 16px rgba(124, 92, 255, .45), inset 0 1px 0 rgba(255, 255, 255, .25);
+}
+:root[data-skin="d"] .btn, :root[data-skin="d"] .tb-chip, :root[data-skin="d"] .seg-tabs { border-radius: 10px; }
+:root[data-skin="d"] .dialog { border-radius: 18px; border-color: rgba(255, 255, 255, .18); background: linear-gradient(180deg, rgba(26, 32, 66, .94), rgba(14, 18, 42, .94)); }
+:root[data-skin="d"] .brand .logo, :root[data-skin="d"] .welcome-logo { background: linear-gradient(140deg, #7c5cff, #22d3ee); }

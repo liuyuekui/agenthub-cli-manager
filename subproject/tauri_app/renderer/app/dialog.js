@@ -319,6 +319,8 @@ export async function showSettings({ settings = {}, providers = [], api }) {
     desktopAlerts: settings.desktopAlerts !== false,
     // 强调色预设
     accent: settings.accent || 'blue',
+    // 界面风格模板（预览用）
+    skin: settings.skin || '',
   };
 
   const mk = (key, type = 'text', placeholder = '') => {
@@ -351,6 +353,19 @@ export async function showSettings({ settings = {}, providers = [], api }) {
     state.accent = v;
     if (v === 'blue') delete document.documentElement.dataset.accent;
     else document.documentElement.dataset.accent = v;
+  });
+
+  // 界面风格模板（预览用）：点选立即生效，取消弹窗会还原成已保存的
+  const skinSeg = seg([
+    { id: '', label: '默认' },
+    { id: 'a', label: 'A · Liquid' },
+    { id: 'b', label: 'B · Fluent' },
+    { id: 'c', label: 'C · AI' },
+    { id: 'd', label: 'D · Aurora' },
+  ], state.skin, (v) => {
+    state.skin = v;
+    if (v) document.documentElement.dataset.skin = v;
+    else delete document.documentElement.dataset.skin;
   });
 
   // 从 cmd manager 导入（原位展开预览，避免嵌套弹窗）
@@ -588,6 +603,8 @@ export async function showSettings({ settings = {}, providers = [], api }) {
 
   const form = h('div', { style: { display: 'grid', gap: '14px' } },
     field('强调色', accentSeg, '切换立即预览，保存后记住'),
+    field('界面风格（预览）', skinSeg,
+      'A = Liquid Glass（Apple 玻璃）· B = Fluent 2（Windows 原生）· C = AI-Native（紫青渐变）· D = Aurora Glass（极光）<br>点选立即生效；不保存点取消会还原'),
     field('默认模型', modelInput, '新建会话时预填的模型；API 端点与令牌在「模型供应商」里配置'),
     field('默认思考强度', effortSel),
     field('默认跳过权限确认', h('label', { class: 'check' }, permChk, h('span', {}, '新建会话时默认勾选'))),
@@ -612,6 +629,7 @@ export async function showSettings({ settings = {}, providers = [], api }) {
     okText: '保存',
     onOk: () => ({
       accent: state.accent,
+      skin: state.skin,
       model: state.model,
       effort: state.effort,
       skipPermissions: state.skipPermissions,

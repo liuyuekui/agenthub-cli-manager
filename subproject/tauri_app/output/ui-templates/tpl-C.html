@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>模板 C · AI-Native UI（代理 / 流式感）</title>
+<style>
+:root{
+--ground:#0b0c15;--ground2:#080910;--surface:#12141f;--surface2:#191c2b;--fill:rgba(255,255,255,.055);
+--line:rgba(255,255,255,.08);--line2:rgba(255,255,255,.16);--hairline:rgba(255,255,255,.06);
+--text:#f2f3f8;--text2:#a6acc2;--text3:#7b82a0;
+--accent:#8b7bff;--accent-hi:#a99bff;--accent-bg:rgba(139,123,255,.16);--on-accent:#0b0725;--brand2:#22d3ee;
+--ok:#34d399;--ok-bg:rgba(52,211,153,.12);--ok-line:rgba(52,211,153,.35);--warn:#f5b95c;--warn-bg:rgba(245,185,92,.12);--warn-line:rgba(245,185,92,.4);
+--rw:16px;--rcard:14px;--rrow:10px;--rb:10px;--rbicon:10px;--ract:10px;--rseg:10px;--rseg-thumb:8px;--rlogo:8px;
+--font:Inter,'Segoe UI Variable','Segoe UI','Microsoft YaHei UI',sans-serif;
+--mono:'JetBrains Mono','Cascadia Code',Consolas,monospace;
+--ambient:radial-gradient(700px 480px at 8% -6%,rgba(139,123,255,.18),transparent 60%),radial-gradient(680px 460px at 96% 4%,rgba(34,211,238,.12),transparent 62%),linear-gradient(180deg,var(--ground),var(--ground2));
+--chrome:rgba(16,18,30,.66);--blur:saturate(160%) blur(24px);
+--side:rgba(13,15,26,.62);--activity-bg:rgba(11,12,21,.7);--main-bg:radial-gradient(900px 420px at 78% -12%,rgba(139,123,255,.14),transparent 62%),var(--ground2);
+--active-bg:linear-gradient(90deg,rgba(139,123,255,.24),rgba(139,123,255,.10) 60%,transparent);
+--btn-bg:rgba(255,255,255,.06);--seg-on:#22263a;--seg-shadow:0 1px 2px rgba(0,0,0,.4),inset 0 1px 0 rgba(255,255,255,.06);
+--sheen:inset 0 1px 0 rgba(255,255,255,.05);
+--win-shadow:0 30px 80px rgba(0,0,0,.6),0 0 0 .5px rgba(255,255,255,.07);
+--win-border:1px solid rgba(255,255,255,.07);
+--card-shadow:inset 0 1px 0 rgba(255,255,255,.04),0 2px 10px rgba(0,0,0,.25);
+--accent-shadow:0 2px 14px rgba(139,123,255,.4),inset 0 1px 0 rgba(255,255,255,.2);
+--topbar:rgba(8,9,16,.6);--logo-shadow:0 2px 14px rgba(139,123,255,.4);
+}
+
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;font-family:var(--font);color:var(--text);background:var(--ground);-webkit-font-smoothing:antialiased;font-variant-numeric:tabular-nums}
+body{display:grid;place-items:center;padding:28px;background:var(--ambient),var(--ground);background-attachment:fixed;font-size:13px}
+.card-top{position:fixed;left:0;right:0;top:0;display:flex;gap:14px;align-items:center;padding:10px 22px;font-size:12px;color:var(--text2);background:var(--topbar);border-bottom:1px solid var(--hairline)}
+.card-top b{font-size:14px;color:var(--text);letter-spacing:-.01em}
+.card-top .k{padding:2px 9px;border-radius:999px;border:1px solid var(--line);font-size:11px}
+.win{width:1280px;height:740px;display:grid;grid-template-rows:48px 1fr 30px;border-radius:var(--rw);overflow:hidden;background:var(--ground2);box-shadow:var(--win-shadow);border:var(--win-border);position:relative}
+.sp{flex:1}
+.titlebar{display:flex;align-items:center;gap:8px;padding:0 0 0 14px;background:var(--chrome);backdrop-filter:var(--blur);-webkit-backdrop-filter:var(--blur);border-bottom:1px solid var(--hairline);box-shadow:var(--sheen);position:relative;z-index:4}
+.titlebar .brand{display:flex;align-items:center;gap:8px;white-space:nowrap}
+.logo{display:grid;place-items:center;width:22px;height:22px;border-radius:var(--rlogo);background:linear-gradient(140deg,var(--accent),var(--brand2));color:var(--logo-ink, #fff);font-size:12px;box-shadow:var(--logo-shadow)}
+.titlebar b{font-size:13.5px;font-weight:600;letter-spacing:-.01em}
+.titlebar .sub{font-size:11.5px;color:var(--text3)}
+.tchip{font-size:11.5px;padding:3px 10px;border-radius:999px;border:1px solid var(--line);color:var(--text2)}
+.tchip.on{color:var(--ok);border-color:var(--ok-line)}
+.btn{height:28px;padding:0 12px;border-radius:var(--rb);border:1px solid var(--line);background:var(--btn-bg);color:var(--text);font:inherit;font-size:12px;display:inline-flex;align-items:center;gap:5px;cursor:pointer;white-space:nowrap}
+.btn.primary{background:var(--accent);color:var(--on-accent);border-color:transparent;box-shadow:var(--accent-shadow);font-weight:600}
+.btn.icon{width:28px;padding:0;justify-content:center;border-radius:var(--rbicon)}
+.wc{display:flex;align-self:stretch;margin-left:6px}
+.wc i{display:grid;place-items:center;width:44px;font-style:normal;font-size:11px;color:var(--text2)}
+.body{display:grid;grid-template-columns:54px 300px 1fr;min-height:0}
+.activity{display:flex;flex-direction:column;align-items:center;gap:6px;padding:10px 0;background:var(--activity-bg);border-right:1px solid var(--hairline)}
+.act{width:36px;height:36px;display:grid;place-items:center;border-radius:var(--ract);color:var(--text3);font-size:15px}
+.act.on{color:var(--accent);background:var(--accent-bg)}
+.sidebar{display:flex;flex-direction:column;min-height:0;padding:0 10px;background:var(--side);backdrop-filter:var(--blur);-webkit-backdrop-filter:var(--blur);border-right:1px solid var(--hairline);overflow:hidden}
+.side-head{display:flex;align-items:center;justify-content:space-between;height:38px;padding:0 4px;font-size:12px;font-weight:600;color:var(--text2)}
+.side-head .cnt{font-size:11px;padding:0 6px;border-radius:999px;background:var(--fill);color:var(--text2)}
+.pin{display:flex;gap:6px;padding:6px;margin:2px 0 4px;border-radius:var(--rrow);background:var(--surface);border:1px solid var(--line);box-shadow:var(--card-shadow)}
+.pin span{font-size:11px;padding:3px 8px;border-radius:999px;background:var(--fill);color:var(--text2);white-space:nowrap}
+.grp{display:flex;align-items:center;gap:6px;padding:12px 6px 6px;font-size:11px;font-weight:600;color:var(--text3)}
+.grp .gc{margin-left:auto;font-size:9.5px;padding:0 5px;border-radius:999px;background:var(--fill);color:var(--text3)}
+.group-box{border-radius:var(--rcard);background:var(--surface);border:1px solid var(--line);box-shadow:var(--card-shadow);overflow:hidden;margin-bottom:10px}
+.row{position:relative;display:flex;align-items:center;gap:9px;padding:9px 10px;border-bottom:1px solid var(--hairline);overflow:hidden}
+.row:last-child{border-bottom:0}
+.row.active{background:var(--active-bg);box-shadow:inset 2px 0 0 var(--accent)}
+.rail{flex:0 0 auto;width:3px;height:16px;border-radius:999px;background:var(--line2)}
+.rail.r-run{height:18px;background:linear-gradient(180deg,var(--accent-bg),var(--accent),var(--accent-hi),var(--accent),var(--accent-bg))}
+.rail.r-need{height:18px;background:linear-gradient(180deg,rgba(227,179,65,.2),var(--warn),rgba(227,179,65,.2))}
+.rail.r-out{height:11px;background:var(--line2);opacity:.8}
+.rt{min-width:0;flex:1}
+.r1{display:flex;align-items:center;gap:8px;font-size:12.5px;font-weight:500;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.r2{font-size:11px;color:var(--text3);font-family:var(--mono);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.r2.note{color:var(--warn);font-family:var(--font)}
+.chip{flex:0 0 auto;font-size:10px;font-weight:600;padding:1px 6px;border-radius:999px;white-space:nowrap}
+.chip.done{color:var(--ok);background:var(--ok-bg);border:1px solid var(--ok-line)}
+.chip.needs{color:var(--warn);background:var(--warn-bg);border:1px solid var(--warn-line)}
+.main{display:flex;flex-direction:column;min-width:0;min-height:0;background:var(--main-bg);position:relative}
+.shead{display:flex;align-items:center;gap:8px;height:48px;padding:0 12px 0 18px;border-bottom:1px solid var(--hairline);background:var(--chrome);backdrop-filter:var(--blur);-webkit-backdrop-filter:var(--blur);box-shadow:var(--sheen)}
+.st{min-width:0}
+.st b{display:block;font-size:13px;font-weight:600;white-space:nowrap}
+.st span{display:block;font-size:11px;color:var(--text3);font-family:var(--mono);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:330px}
+.model{font-size:11.5px;padding:3px 9px;border:1px solid var(--line);border-radius:var(--rb);background:var(--surface);color:var(--text2)}
+.pill{font-size:11px;padding:3px 9px;border-radius:999px;color:var(--ok);border:1px solid var(--ok-line);background:var(--ok-bg)}
+.tabs{display:flex;align-items:center;gap:8px;height:44px;padding:0 14px;border-bottom:1px solid var(--hairline);background:var(--chrome);backdrop-filter:var(--blur);-webkit-backdrop-filter:var(--blur)}
+.seg{display:inline-flex;gap:2px;padding:3px;border-radius:var(--rseg);background:var(--fill);border:1px solid var(--line)}
+.seg span{height:26px;line-height:26px;padding:0 14px;border-radius:var(--rseg-thumb);font-size:12px;color:var(--text2)}
+.seg span.on{background:var(--seg-on);color:var(--text);font-weight:600;box-shadow:var(--seg-shadow)}
+.tsearch{width:26px;height:26px;display:grid;place-items:center;border-radius:8px;color:var(--text2);background:var(--fill)}
+.term{flex:1;padding:16px 20px;font-family:var(--mono);font-size:12.5px;line-height:1.75;overflow:hidden}
+.ln{white-space:pre;color:var(--text)}
+.ln .p{color:var(--accent-hi)}
+.ln.dim{color:var(--text2)}
+.cur{color:var(--accent-hi)}
+.status{display:flex;align-items:center;gap:8px;padding:0 10px;background:var(--chrome);backdrop-filter:var(--blur);-webkit-backdrop-filter:var(--blur);border-top:1px solid var(--hairline);font-size:11px;color:var(--text2)}
+.sb{height:20px;line-height:20px;padding:0 8px;border-radius:999px;background:var(--fill);border:1px solid var(--hairline);white-space:nowrap}
+.sb.on{color:var(--ok)}
+.sb.mono{font-family:var(--mono);font-size:10.5px}
+
+
+.titlebar,.shead,.tabs,.status{position:relative}
+.titlebar::before,.shead::before{content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;
+  background:linear-gradient(180deg,rgba(255,255,255,.10) 0%,transparent 50%)}
+/* streaming shimmer on the active running row title */
+.row.hot .r1{background:linear-gradient(90deg,var(--text) 0%,var(--text) 40%,#c9c2ff 50%,var(--text) 60%,var(--text) 100%);
+  -webkit-background-clip:text;background-clip:text;color:transparent;background-size:220% 100%}
+.btn.primary{background:linear-gradient(135deg,var(--accent),#6aa8ff 55%,var(--brand2));color:#fff}
+.group-box,.pin{background:var(--surface)}
+
+</style></head><body>
+<div class="card-top"><b>模板 C · AI-Native UI（代理 / 流式感）</b><span class="k">ai-native-ui</span><span class="k">Inter + Space Grotesk / JetBrains Mono</span><span class="k">accent #8B7BFF → #22D3EE</span><span class="k">半径 16 / 14 / 10 / 8 / pill</span><span class="sp"></span><span>AgentHub · UI 模板预览</span></div>
+
+<div class="win">
+  <header class="titlebar">
+    <div class="brand"><span class="logo">◎</span><b>AgentHub</b><span class="sub">多会话 AI CLI 管理器</span></div>
+    <div class="sp"></div>
+    <span class="tchip on">2 运行中</span>
+    <button class="btn primary">＋ 新建会话</button>
+    <button class="btn">▢ 打开目录</button>
+    <button class="btn icon">⌕</button>
+    <button class="btn icon">⚙</button>
+    <span class="wc"><i>─</i><i>▢</i><i>✕</i></span>
+  </header>
+  <div class="body">
+    <nav class="activity">
+      <span class="act on">◈</span><span class="act">▤</span><span class="act">∿</span><span class="act">⬡</span><span class="act">▦</span>
+      <span class="sp"></span><span class="act">ⓘ</span>
+    </nav>
+    <aside class="sidebar">
+      <div class="side-head"><span>会话</span><span class="cnt">6</span></div>
+      <div class="pin"><span>▷ Desktop</span><span>▷ isee-yamamoto-lab</span></div>
+      <div class="grp">isee-yamamoto-lab <span class="gc">4</span></div>
+      <div class="group-box">
+        <div class="row active running hot">
+          <span class="rail r-run"></span>
+          <div class="rt"><div class="r1">山本研 · 强化学习实验</div><div class="r2 note">正在跑第 3 轮训练脚本</div></div>
+        </div>
+        <div class="row running">
+          <span class="rail r-run"></span>
+          <div class="rt"><div class="r1">isee-yamamoto-lab</div><div class="r2">…/Desktop/isee-yamamoto-lab</div></div>
+        </div>
+        <div class="row done">
+          <span class="rail r-out"></span>
+          <div class="rt"><div class="r1">论文图表重绘<span class="chip done">✓ 完成</span></div><div class="r2">图 3 / 图 4 已导出</div></div>
+        </div>
+        <div class="row needs">
+          <span class="rail r-need"></span>
+          <div class="rt"><div class="r1">主实验入口重构<span class="chip needs">待确认</span></div><div class="r2">Claude 在等你确认 Bash</div></div>
+        </div>
+        <div class="row exited"><span class="rail r-out"></span><div class="rt"><div class="r1">周报整理</div><div class="r2">…/Horizon/preview</div></div></div>
+      </div>
+      <div class="grp">agenthub <span class="gc">2</span></div>
+      <div class="group-box">
+        <div class="row exited"><span class="rail r-out"></span><div class="rt"><div class="r1">前端 UI 优化</div><div class="r2">…/myprojects/agenthub</div></div></div>
+        <div class="row exited"><span class="rail r-out"></span><div class="rt"><div class="r1">甘特图信息升级</div><div class="r2">…/myprojects/agenthub</div></div></div>
+      </div>
+    </aside>
+    <main class="main">
+      <div class="shead">
+        <div class="st"><b>山本研 · 强化学习实验</b><span>C:\Users\Administrator\Desktop\isee-yamamoto-lab</span></div>
+        <div class="sp"></div>
+        <span class="model">◈ GLM-5.3 ▾</span>
+        <span class="pill">运行中</span>
+        <button class="btn">▣ 独立窗口</button>
+        <button class="btn">■ 结束</button>
+      </div>
+      <div class="tabs"><div class="seg"><span class="on">终端</span><span>概览</span><span>对话</span><span>备注</span></div><div class="sp"></div><span class="tsearch">⌕</span></div>
+      <div class="term">
+        <div class="ln"><span class="p">C:\Users\Administrator\Desktop\isee-yamamoto-lab&gt;</span> python train.py --config exp3.yaml</div>
+        <div class="ln dim">[exp3] epoch 12/40  reward 0.842  loss 0.031  lr 3e-4</div>
+        <div class="ln dim">[exp3] eval success rate 87.5%  (best so far)</div>
+        <div class="ln dim">[exp3] checkpoint saved → runs/exp3/ckpt_012.pt</div>
+        <div class="ln"><span class="p">C:\Users\Administrator\Desktop\isee-yamamoto-lab&gt;</span> <span class="cur">▍</span></div>
+      </div>
+    </main>
+  </div>
+  <footer class="status">
+    <span class="sb on">2 运行 / 6 个会话</span>
+    <span class="sb mono">claude · GLM-5.3</span>
+    <span class="sb mono">…\Desktop\isee-yamamoto-lab</span>
+    <span class="sp"></span>
+    <span class="sb mono">21:42</span>
+  </footer>
+</div>
+
+</body></html>

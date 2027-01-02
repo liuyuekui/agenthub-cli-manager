@@ -691,3 +691,5 @@ Rust 的 `Mutex` 在持锁线程 panic 后被标记 poisoned，之后每次 `loc
 - 0.7.2（去圆点）：行首 `.rail`（`.exited` 暗短轨 / `.running` 强调色 `rail-flow` 流光、`.hot` 加速 / `.pending` 琥珀流光）；未读不再用 `::after` 蓝点，改为 `.state-chip.unread` 文字标签（与 done/needs 同款）；去掉 `.gl-live` 绿点，`.gl-count.has-unread` 计数 pill 变蓝；标题栏/状态栏运行胶囊去点只留文字（`.tb-chip.on` / `.sb.on` 文字变绿）；去掉 `running:not(.hot)::before` 行底色呼吸。
 
 - 0.7.4：整体移除「未读」显示（`state.unread`、`.item.unread` 样式、未读文字标签、折叠组 `has-unread` 一并删除）——后台状态只保留 细轨流光 / `✓ 完成` / `待确认`。
+
+- 0.7.5：皮肤模板预览 —— `theme.css` 追加 `:root[data-skin="a|b|c|d"]` 四套（A Liquid Glass 玻璃 chrome+胶囊按钮+大圆角 / B Fluent 2 中性灰+青蓝+小圆角扁平 / C AI-Native 深靛+紫青渐变 / D Aurora Glass 极光 mesh+半透明玻璃卡片）；`main.js applySkin()` 读写 `settings.skin`；设置弹窗「界面风格（预览）」seg 点击即生效、取消还原（取消时同样还原强调色预览）。
